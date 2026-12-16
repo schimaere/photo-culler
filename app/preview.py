@@ -57,23 +57,24 @@ def extract_preview_bytes(path: Path) -> bytes:
                 return buf.getvalue()
         return path.read_bytes()
 
-    with rawpy.imread(str(path)) as raw:
-        try:
-            thumb = raw.extract_thumb()
-            if thumb.format == rawpy.ThumbFormat.JPEG:
-                return bytes(thumb.data)
-            if thumb.format == rawpy.ThumbFormat.BITMAP:
-                img = Image.fromarray(thumb.data)
-                buf = io.BytesIO()
-                img.save(buf, format="JPEG", quality=92)
-                return buf.getvalue()
-        except rawpy.LibRawNoThumbnailError:
-            pass
-        rgb = raw.postprocess(half_size=True, use_camera_wb=True, no_auto_bright=False)
-        img = Image.fromarray(rgb)
-        buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=90)
-        return buf.getvalue()
+    with path.open("rb") as fh:
+        with rawpy.imread(fh) as raw:
+            try:
+                thumb = raw.extract_thumb()
+                if thumb.format == rawpy.ThumbFormat.JPEG:
+                    return bytes(thumb.data)
+                if thumb.format == rawpy.ThumbFormat.BITMAP:
+                    img = Image.fromarray(thumb.data)
+                    buf = io.BytesIO()
+                    img.save(buf, format="JPEG", quality=92)
+                    return buf.getvalue()
+            except rawpy.LibRawNoThumbnailError:
+                pass
+            rgb = raw.postprocess(half_size=True, use_camera_wb=True, no_auto_bright=False)
+            img = Image.fromarray(rgb)
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=90)
+            return buf.getvalue()
 
 
 def load_oriented_preview(path: Path, cache_dir: Optional[Path] = None) -> Image.Image:

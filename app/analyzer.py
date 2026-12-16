@@ -12,12 +12,17 @@ from PIL import Image
 
 from app.preview import load_oriented_preview, read_capture_timestamp
 
-_FRONTAL_CASCADE = cv2.CascadeClassifier(
-    cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-)
-_PROFILE_CASCADE = cv2.CascadeClassifier(
-    cv2.data.haarcascades + "haarcascade_profileface.xml"
-)
+def _load_cascade(filename: str) -> Optional[Any]:
+    cls = getattr(cv2, "CascadeClassifier", None)
+    data = getattr(cv2, "data", None)
+    if cls is None or data is None or not hasattr(data, "haarcascades"):
+        return None
+    cascade = cls(data.haarcascades + filename)
+    return None if cascade.empty() else cascade
+
+
+_FRONTAL_CASCADE = _load_cascade("haarcascade_frontalface_default.xml")
+_PROFILE_CASCADE = _load_cascade("haarcascade_profileface.xml")
 
 
 @dataclass
@@ -95,12 +100,16 @@ def _tile_sharpness_map(gray: np.ndarray, grid: int = 8) -> tuple[float, float, 
 
 
 def _detect_faces(gray: np.ndarray) -> list[tuple[int, int, int, int]]:
+    if _FRONTAL_CASCADE is None and _PROFILE_CASCADE is None:
+        return []
     h, w = gray.shape
     min_dim = max(36, int(min(h, w) * 0.045))
-    faces = _FRONTAL_CASCADE.detectMultiScale(
-        gray, scaleFactor=1.12, minNeighbors=5, minSize=(min_dim, min_dim)
-    )
-    if len(faces) == 0:
+    faces: Any = ()
+    if _FRONTAL_CASCADE is not None:
+        faces = _FRONTAL_CASCADE.detectMultiScale(
+            gray, scaleFactor=1.12, minNeighbors=5, minSize=(min_dim, min_dim)
+        )
+    if len(faces) == 0 and _PROFILE_CASCADE is not None:
         faces = _PROFILE_CASCADE.detectMultiScale(
             gray, scaleFactor=1.15, minNeighbors=5, minSize=(min_dim, min_dim)
         )
@@ -206,6 +215,7 @@ def group_and_suggest(
         is_burst = len(grp) >= 2
         burst_id: Optional[str] = None
         best_path: Optional[str] = None
+        best_score = 0.0
         if is_burst:
             burst_counter += 1
             burst_id = f"B{burst_counter:03d}"
@@ -222,17 +232,20 @@ def group_and_suggest(
             else:
                 winner = max(grp, key=lambda m: m.subject_sharpness)
             best_path = winner.path
+            best_score = winner.subject_sharpness
 
         for m in grp:
+            rel_blur = is_burst and (m.path != best_path) and (best_score > 0) and (m.subject_sharpness < best_score * 0.4)
+            is_blur = m.blurry or rel_blur
             if is_burst:
                 if m.path == best_path:
                     suggestion = "reject" if (m.blurry and m.misfocus) else "best"
-                elif m.blurry or m.misfocus:
+                elif is_blur or m.misfocus:
                     suggestion = "reject"
                 else:
                     suggestion = "duplicate"
             else:
-                suggestion = "reject" if (m.blurry or m.misfocus) else "ok"
+                suggestion = "reject" if (is_blur or m.misfocus) else "ok"
 
             results.append(
                 {
@@ -248,7 +261,7 @@ def group_and_suggest(
                     "focus_x": m.focus_x,
                     "focus_y": m.focus_y,
                     "misfocus": m.misfocus,
-                    "blurry": m.blurry,
+                    "blurry": is_blur,
                     "burst_id": burst_id,
                     "burst_size": len(grp),
                     "is_burst_best": (m.path == best_path),
