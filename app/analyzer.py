@@ -1,0 +1,260 @@
+"""Image sharpness, face-focus analysis, perceptual hashing, and burst grouping."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Optional
+
+import cv2
+import numpy as np
+from PIL import Image
+
+from app.preview import load_oriented_preview, read_capture_timestamp
+
+_FRONTAL_CASCADE = cv2.CascadeClassifier(
+    cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+)
+_PROFILE_CASCADE = cv2.CascadeClassifier(
+    cv2.data.haarcascades + "haarcascade_profileface.xml"
+)
+
+
+@dataclass
+class PhotoMetrics:
+    path: str
+    filename: str
+    timestamp: float
+    width: int
+    height: int
+    sharpness: float
+    subject_sharpness: float
+    face_count: int
+    face_sharpness: Optional[float]
+    focus_x: float
+    focus_y: float
+    misfocus: bool
+    blurry: bool
+    dhash: int
+
+
+def _compute_dhash(gray: np.ndarray) -> int:
+    resized = cv2.resize(gray, (9, 8), interpolation=cv2.INTER_AREA)
+    diff = resized[:, 1:] > resized[:, :-1]
+    bits = 0
+    for val in diff.flatten():
+        bits = (bits << 1) | int(bool(val))
+    return bits
+
+
+def hamming_distance(a: int, b: int) -> int:
+    return (a ^ b).bit_count()
+
+
+def _tenengrad_and_laplacian(gray_region: np.ndarray) -> float:
+    if gray_region.size < 64:
+        return 0.0
+    gx = cv2.Sobel(gray_region, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray_region, cv2.CV_32F, 0, 1, ksize=3)
+    tenengrad = float(np.mean(gx * gx + gy * gy))
+    lap = cv2.Laplacian(gray_region, cv2.CV_32F, ksize=3)
+    lap_var = float(np.var(lap))
+    # Combined normalized score tuned for 1200px long-edge previews
+    return float(np.sqrt(tenengrad) * 1.15 + np.sqrt(lap_var) * 2.2)
+
+
+def _tile_sharpness_map(gray: np.ndarray, grid: int = 8) -> tuple[float, float, float, float]:
+    """Divide image into grid x grid tiles, ignoring flat background tiles."""
+    h, w = gray.shape
+    th = max(16, h // grid)
+    tw = max(16, w // grid)
+
+    tiles: list[tuple[float, float, float]] = []
+    for r in range(grid):
+        for c in range(grid):
+            y0 = r * th
+            x0 = c * tw
+            y1 = h if r == grid - 1 else (r + 1) * th
+            x1 = w if c == grid - 1 else (c + 1) * tw
+            patch = gray[y0:y1, x0:x1]
+            # Skip near-uniform sky/dark patches so they don't dilute sharpness
+            if float(np.std(patch)) < 6.0:
+                score = 0.0
+            else:
+                score = _tenengrad_and_laplacian(patch)
+            cx = ((x0 + x1) / 2.0) / w
+            cy = ((y0 + y1) / 2.0) / h
+            tiles.append((score, cx, cy))
+
+    tiles.sort(key=lambda t: t[0], reverse=True)
+    peak_score, peak_x, peak_y = tiles[0]
+    top_k = max(1, len(tiles) // 6)
+    active_scores = [t[0] for t in tiles[:top_k] if t[0] > 0]
+    top_mean = float(np.mean(active_scores)) if active_scores else 0.0
+    return top_mean, peak_score, peak_x, peak_y
+
+
+def _detect_faces(gray: np.ndarray) -> list[tuple[int, int, int, int]]:
+    h, w = gray.shape
+    min_dim = max(36, int(min(h, w) * 0.045))
+    faces = _FRONTAL_CASCADE.detectMultiScale(
+        gray, scaleFactor=1.12, minNeighbors=5, minSize=(min_dim, min_dim)
+    )
+    if len(faces) == 0:
+        faces = _PROFILE_CASCADE.detectMultiScale(
+            gray, scaleFactor=1.15, minNeighbors=5, minSize=(min_dim, min_dim)
+        )
+    if len(faces) == 0:
+        return []
+    return [(int(x), int(y), int(fw), int(fh)) for (x, y, fw, fh) in faces]
+
+
+def analyze_image(
+    path: Path,
+    cache_dir: Optional[Path] = None,
+    blur_threshold: float = 82.0,
+) -> PhotoMetrics:
+    """Analyze a single RAW or JPEG image for sharpness, face focus, and dHash."""
+    timestamp = read_capture_timestamp(path)
+    img: Image.Image = load_oriented_preview(path, cache_dir=cache_dir)
+    orig_w, orig_h = img.size
+
+    # Standardize working size to max edge 1200px for fair scoring
+    max_edge = max(orig_w, orig_h)
+    if max_edge > 1200:
+        scale = 1200.0 / max_edge
+        work_w = max(1, int(round(orig_w * scale)))
+        work_h = max(1, int(round(orig_h * scale)))
+        work_img = img.resize((work_w, work_h), Image.Resampling.BILINEAR)
+    else:
+        work_img = img
+
+    gray = cv2.cvtColor(np.asarray(work_img), cv2.COLOR_RGB2GRAY)
+    wh, ww = gray.shape
+
+    dhash = _compute_dhash(gray)
+    top_mean, peak_score, peak_x, peak_y = _tile_sharpness_map(gray, grid=8)
+
+    faces = _detect_faces(gray)
+    face_count = len(faces)
+    face_sharpness: Optional[float] = None
+    misfocus = False
+    focus_x, focus_y = peak_x, peak_y
+
+    if faces:
+        # Pick largest detected face
+        fx, fy, fw, fh = max(faces, key=lambda b: b[2] * b[3])
+        face_patch = gray[fy : fy + fh, fx : fx + fw]
+        face_sharpness = round(_tenengrad_and_laplacian(face_patch), 1)
+        focus_x = round((fx + fw / 2.0) / ww, 4)
+        focus_y = round((fy + fh / 2.0) / wh, 4)
+        # Misfocus if background peak is sharp while face is soft
+        if face_sharpness < peak_score * 0.42 and face_sharpness < (blur_threshold * 1.35):
+            misfocus = True
+        subject_sharpness = face_sharpness
+    else:
+        subject_sharpness = top_mean
+
+    blurry = (top_mean < blur_threshold) or (
+        face_sharpness is not None and face_sharpness < (blur_threshold * 0.85)
+    )
+
+    return PhotoMetrics(
+        path=str(path),
+        filename=path.name,
+        timestamp=timestamp,
+        width=orig_w,
+        height=orig_h,
+        sharpness=round(top_mean, 1),
+        subject_sharpness=round(subject_sharpness, 1),
+        face_count=face_count,
+        face_sharpness=face_sharpness,
+        focus_x=round(focus_x, 4),
+        focus_y=round(focus_y, 4),
+        misfocus=misfocus,
+        blurry=blurry,
+        dhash=dhash,
+    )
+
+
+def group_and_suggest(
+    items: list[PhotoMetrics],
+    burst_gap_sec: float = 3.5,
+    hash_threshold: int = 18,
+) -> list[dict[str, Any]]:
+    """Group chronologically sorted photos into bursts and assign culling suggestions."""
+    ordered = sorted(items, key=lambda m: (m.timestamp, m.filename.lower()))
+    if not ordered:
+        return []
+
+    groups: list[list[PhotoMetrics]] = [[ordered[0]]]
+    for cur in ordered[1:]:
+        prev = groups[-1][-1]
+        dt = abs(cur.timestamp - prev.timestamp)
+        dist = hamming_distance(cur.dhash, prev.dhash)
+        same_rapid_burst = dt <= 1.2 and dist <= 26
+        same_scene_burst = dt <= burst_gap_sec and dist <= hash_threshold
+        near_identical_dup = dt <= 25.0 and dist <= 10
+        if same_rapid_burst or same_scene_burst or near_identical_dup:
+            groups[-1].append(cur)
+        else:
+            groups.append([cur])
+
+    results: list[dict[str, Any]] = []
+    burst_counter = 0
+    for grp in groups:
+        is_burst = len(grp) >= 2
+        burst_id: Optional[str] = None
+        best_path: Optional[str] = None
+        if is_burst:
+            burst_counter += 1
+            burst_id = f"B{burst_counter:03d}"
+            # Prefer sharp faces when faces are present in the burst
+            has_faces = any(m.face_count > 0 for m in grp)
+            if has_faces:
+                winner = max(
+                    grp,
+                    key=lambda m: (
+                        0 if m.misfocus else 1,
+                        m.face_sharpness if m.face_sharpness is not None else m.sharpness * 0.6,
+                    ),
+                )
+            else:
+                winner = max(grp, key=lambda m: m.subject_sharpness)
+            best_path = winner.path
+
+        for m in grp:
+            if is_burst:
+                if m.path == best_path:
+                    suggestion = "reject" if (m.blurry and m.misfocus) else "best"
+                elif m.blurry or m.misfocus:
+                    suggestion = "reject"
+                else:
+                    suggestion = "duplicate"
+            else:
+                suggestion = "reject" if (m.blurry or m.misfocus) else "ok"
+
+            results.append(
+                {
+                    "path": m.path,
+                    "filename": m.filename,
+                    "timestamp": m.timestamp,
+                    "width": m.width,
+                    "height": m.height,
+                    "sharpness": m.sharpness,
+                    "subject_sharpness": m.subject_sharpness,
+                    "face_count": m.face_count,
+                    "face_sharpness": m.face_sharpness,
+                    "focus_x": m.focus_x,
+                    "focus_y": m.focus_y,
+                    "misfocus": m.misfocus,
+                    "blurry": m.blurry,
+                    "burst_id": burst_id,
+                    "burst_size": len(grp),
+                    "is_burst_best": (m.path == best_path),
+                    "suggestion": suggestion,
+                    "decision": suggestion,
+                }
+            )
+
+    return results

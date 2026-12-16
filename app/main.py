@@ -1,0 +1,367 @@
+"""FastAPI backend and local server for Photo Culler."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import shutil
+import threading
+import webbrowser
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from typing import Any, Optional
+
+import uvicorn
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, HTMLResponse, Response
+from PIL import Image
+from pydantic import BaseModel
+
+from app.analyzer import analyze_image, group_and_suggest
+from app.preview import SUPPORTED_EXTS, get_preview_cache_dir, load_oriented_preview
+from app.xmp import read_xmp_decision, sidecar_path_for, write_xmp_decision
+
+APP_ROOT = Path(__file__).resolve().parent
+PROJECT_ROOT = APP_ROOT.parent
+CACHE_BASE = PROJECT_ROOT / ".culler_cache"
+DEFAULT_PICTURES_ROOT = Path(os.environ.get("PHOTO_CULLER_ROOT", r"E:\Bilder"))
+
+app = FastAPI(title="Photo Culler")
+
+_state_lock = threading.Lock()
+_scan_state: dict[str, Any] = {
+    "status": "idle",  # idle | scanning | done | error
+    "folder": "",
+    "total": 0,
+    "done": 0,
+    "error": "",
+    "items": [],
+}
+
+
+class ScanRequest(BaseModel):
+    folder: str
+    blur_threshold: float = 82.0
+    burst_gap_sec: float = 3.5
+    force_rescan: bool = False
+
+
+class DecisionRequest(BaseModel):
+    path: str
+    decision: str  # best | ok | duplicate | reject
+
+
+class BurstBestRequest(BaseModel):
+    burst_id: str
+    best_path: str
+    reject_others: bool = False
+
+
+class ExportRequest(BaseModel):
+    folder: str
+
+
+@app.get("/", response_class=HTMLResponse)
+def index() -> FileResponse:
+    return FileResponse(APP_ROOT / "static" / "index.html")
+
+
+@app.get("/api/folders")
+def list_folders() -> dict[str, Any]:
+    """List candidate project folders under E:\\Bilder\\2021..2026."""
+    results: list[dict[str, Any]] = []
+    if not DEFAULT_PICTURES_ROOT.is_dir():
+        return {"root": str(DEFAULT_PICTURES_ROOT), "folders": results}
+
+    for year_dir in sorted(DEFAULT_PICTURES_ROOT.iterdir(), reverse=True):
+        if not year_dir.is_dir() or not year_dir.name.isdigit():
+            continue
+        if int(year_dir.name) < 2020:
+            continue
+        for proj_dir in sorted(year_dir.iterdir()):
+            if not proj_dir.is_dir():
+                continue
+            bear = proj_dir / "Bearbeitet"
+            is_open = bear.is_dir() and not any(bear.iterdir())
+            results.append(
+                {
+                    "path": str(proj_dir),
+                    "year": year_dir.name,
+                    "name": proj_dir.name,
+                    "is_open": is_open,
+                }
+            )
+    return {"root": str(DEFAULT_PICTURES_ROOT), "folders": results}
+
+
+def _save_state_to_cache(folder: Path, items: list[dict[str, Any]]) -> None:
+    cache_dir = get_preview_cache_dir(CACHE_BASE, folder)
+    state_file = cache_dir / "state.json"
+    tmp = state_file.with_suffix(".tmp")
+    tmp.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, state_file)
+
+
+def _load_state_from_cache(folder: Path) -> Optional[list[dict[str, Any]]]:
+    cache_dir = get_preview_cache_dir(CACHE_BASE, folder)
+    state_file = cache_dir / "state.json"
+    if not state_file.is_file():
+        return None
+    try:
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+        if isinstance(data, list) and all(Path(it["path"]).is_file() for it in data):
+            return data
+    except Exception:
+        return None
+    return None
+
+
+def _run_scan_worker(req: ScanRequest) -> None:
+    folder = Path(req.folder)
+    try:
+        files = sorted(
+            p
+            for p in folder.iterdir()
+            if p.is_file() and p.suffix.lower() in SUPPORTED_EXTS
+        )
+        with _state_lock:
+            _scan_state["total"] = len(files)
+            _scan_state["done"] = 0
+
+        if not files:
+            with _state_lock:
+                _scan_state["status"] = "done"
+                _scan_state["items"] = []
+            return
+
+        cache_dir = get_preview_cache_dir(CACHE_BASE, folder)
+        metrics_list = []
+        workers = min(8, os.cpu_count() or 4)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(analyze_image, p, cache_dir, req.blur_threshold): p
+                for p in files
+            }
+            for fut in as_completed(futures):
+                m = fut.result()
+                metrics_list.append(m)
+                with _state_lock:
+                    _scan_state["done"] += 1
+
+        grouped = group_and_suggest(
+            metrics_list,
+            burst_gap_sec=req.burst_gap_sec,
+        )
+
+        # Preserve existing XMP decisions if present
+        for item in grouped:
+            xmp_dec = read_xmp_decision(Path(item["path"]))
+            if xmp_dec is not None:
+                item["decision"] = xmp_dec
+
+        _save_state_to_cache(folder, grouped)
+        with _state_lock:
+            _scan_state["items"] = grouped
+            _scan_state["status"] = "done"
+    except Exception as exc:
+        with _state_lock:
+            _scan_state["status"] = "error"
+            _scan_state["error"] = str(exc)
+
+
+@app.post("/api/scan")
+def start_scan(req: ScanRequest) -> dict[str, Any]:
+    folder = Path(req.folder)
+    if not folder.is_dir():
+        raise HTTPException(status_code=400, detail=f"Ordner nicht gefunden: {req.folder}")
+
+    if not req.force_rescan:
+        cached = _load_state_from_cache(folder)
+        if cached is not None:
+            with _state_lock:
+                _scan_state["status"] = "done"
+                _scan_state["folder"] = str(folder)
+                _scan_state["total"] = len(cached)
+                _scan_state["done"] = len(cached)
+                _scan_state["error"] = ""
+                _scan_state["items"] = cached
+            return {"started": False, "cached": True, "count": len(cached)}
+
+    with _state_lock:
+        if _scan_state["status"] == "scanning":
+            raise HTTPException(status_code=409, detail="Ein Scan läuft bereits.")
+        _scan_state["status"] = "scanning"
+        _scan_state["folder"] = str(folder)
+        _scan_state["total"] = 0
+        _scan_state["done"] = 0
+        _scan_state["error"] = ""
+        _scan_state["items"] = []
+
+    threading.Thread(target=_run_scan_worker, args=(req,), daemon=True).start()
+    return {"started": True, "cached": False}
+
+
+@app.get("/api/scan-status")
+def get_scan_status() -> dict[str, Any]:
+    with _state_lock:
+        return {
+            "status": _scan_state["status"],
+            "folder": _scan_state["folder"],
+            "total": _scan_state["total"],
+            "done": _scan_state["done"],
+            "error": _scan_state["error"],
+            "items": _scan_state["items"] if _scan_state["status"] == "done" else [],
+        }
+
+
+@app.post("/api/decision")
+def update_decision(req: DecisionRequest) -> dict[str, Any]:
+    if req.decision not in {"best", "ok", "duplicate", "reject"}:
+        raise HTTPException(status_code=400, detail="Ungültige Entscheidung")
+
+    with _state_lock:
+        folder = Path(_scan_state["folder"]) if _scan_state["folder"] else None
+        updated = False
+        for item in _scan_state["items"]:
+            if item["path"] == req.path:
+                item["decision"] = req.decision
+                updated = True
+                break
+        if not updated:
+            raise HTTPException(status_code=404, detail="Bild nicht im aktuellen Scan")
+        items_copy = list(_scan_state["items"])
+
+    if folder:
+        _save_state_to_cache(folder, items_copy)
+    return {"ok": True}
+
+
+@app.post("/api/burst-best")
+def set_burst_best(req: BurstBestRequest) -> dict[str, Any]:
+    with _state_lock:
+        folder = Path(_scan_state["folder"]) if _scan_state["folder"] else None
+        found = False
+        for item in _scan_state["items"]:
+            if item.get("burst_id") == req.burst_id:
+                found = True
+                if item["path"] == req.best_path:
+                    item["decision"] = "best"
+                elif req.reject_others:
+                    item["decision"] = "reject"
+                else:
+                    item["decision"] = "duplicate"
+        if not found:
+            raise HTTPException(status_code=404, detail="Serie nicht gefunden")
+        items_copy = list(_scan_state["items"])
+
+    if folder:
+        _save_state_to_cache(folder, items_copy)
+    return {"ok": True}
+
+
+@app.post("/api/export-xmp")
+def export_xmp(req: ExportRequest) -> dict[str, Any]:
+    with _state_lock:
+        if _scan_state["folder"] != req.folder:
+            raise HTTPException(status_code=400, detail="Aktueller Scan passt nicht zum Ordner")
+        items = list(_scan_state["items"])
+
+    written = 0
+    for item in items:
+        p = Path(item["path"])
+        if p.is_file():
+            res = write_xmp_decision(p, item["decision"])
+            if res is not None:
+                written += 1
+    return {"ok": True, "written": written}
+
+
+@app.post("/api/move-rejected")
+def move_rejected(req: ExportRequest) -> dict[str, Any]:
+    """Safely move rejected files (and any sidecar) into _Aussortiert subfolder."""
+    folder = Path(req.folder)
+    with _state_lock:
+        if _scan_state["folder"] != req.folder:
+            raise HTTPException(status_code=400, detail="Aktueller Scan passt nicht zum Ordner")
+        items = list(_scan_state["items"])
+
+    trash_dir = folder / "_Aussortiert"
+    moved = 0
+    remaining: list[dict[str, Any]] = []
+
+    for item in items:
+        p = Path(item["path"])
+        if item["decision"] == "reject" and p.is_file():
+            trash_dir.mkdir(exist_ok=True)
+            shutil.move(str(p), str(trash_dir / p.name))
+            xmp = sidecar_path_for(p)
+            if xmp.is_file():
+                shutil.move(str(xmp), str(trash_dir / xmp.name))
+            moved += 1
+        else:
+            remaining.append(item)
+
+    with _state_lock:
+        _scan_state["items"] = remaining
+    _save_state_to_cache(folder, remaining)
+    return {"ok": True, "moved": moved, "trash_dir": str(trash_dir)}
+
+
+@app.get("/api/thumb")
+def get_thumbnail(
+    path: str = Query(...),
+    size: int = Query(900, ge=150, le=2000),
+) -> Response:
+    img_path = Path(path)
+    if not img_path.is_file():
+        raise HTTPException(status_code=404, detail="Bild nicht gefunden")
+
+    cache_dir = get_preview_cache_dir(CACHE_BASE, img_path.parent)
+    img = load_oriented_preview(img_path, cache_dir=cache_dir)
+    if max(img.size) > size:
+        img.thumbnail((size, size), Image.Resampling.LANCZOS)
+
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=86)
+    return Response(content=buf.getvalue(), media_type="image/jpeg")
+
+
+@app.get("/api/crop")
+def get_focus_crop(
+    path: str = Query(...),
+    x: float = Query(0.5, ge=0.0, le=1.0),
+    y: float = Query(0.5, ge=0.0, le=1.0),
+    size: int = Query(480, ge=150, le=900),
+) -> Response:
+    """Return a 1:1 pixel crop centered on the normalized focus coordinate."""
+    img_path = Path(path)
+    if not img_path.is_file():
+        raise HTTPException(status_code=404, detail="Bild nicht gefunden")
+
+    cache_dir = get_preview_cache_dir(CACHE_BASE, img_path.parent)
+    img = load_oriented_preview(img_path, cache_dir=cache_dir)
+    w, h = img.size
+    half = size // 2
+    cx = int(round(x * w))
+    cy = int(round(y * h))
+
+    left = max(0, min(w - size, cx - half))
+    top = max(0, min(h - size, cy - half))
+    right = min(w, left + size)
+    bottom = min(h, top + size)
+
+    crop = img.crop((left, top, right, bottom))
+    buf = io.BytesIO()
+    crop.save(buf, format="JPEG", quality=92)
+    return Response(content=buf.getvalue(), media_type="image/jpeg")
+
+
+def main() -> None:
+    url = "http://127.0.0.1:8765"
+    threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    uvicorn.run(app, host="127.0.0.1", port=8765, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

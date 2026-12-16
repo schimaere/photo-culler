@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Photo Culler — Capture One Helfer</title>
+  <style>
+    :root {
+      --bg: #141619;
+      --panel: #1d2025;
+      --panel-2: #252930;
+      --border: #323741;
+      --text: #e6e9ef;
+      --muted: #9aa3b2;
+      --accent: #4c8dff;
+      --green: #2ecc71;
+      --yellow: #f1c40f;
+      --red: #e74c3c;
+      --orange: #e67e22;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    header {
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 16px;
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 15px;
+      margin-right: 8px;
+      white-space: nowrap;
+    }
+    select, input[type="text"], input[type="number"] {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 13px;
+    }
+    select { max-width: 320px; }
+    input[type="text"] { min-width: 260px; flex: 1; max-width: 440px; }
+    button {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 12px;
+      font-size: 13px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.12s, border-color 0.12s;
+    }
+    button:hover { background: #2f343d; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    button.primary:hover { background: #3b7be8; }
+    button.success { background: #1e6b43; border-color: var(--green); color: #fff; font-weight: 600; }
+    button.danger { background: #6b231e; border-color: var(--red); color: #fff; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .toolbar {
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      padding: 8px 16px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .tab {
+      padding: 5px 11px;
+      border-radius: 16px;
+      font-size: 12px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      cursor: pointer;
+    }
+    .tab.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    .spacer { flex: 1; }
+    .stats { font-size: 12px; color: var(--muted); }
+
+    .progress-wrap {
+      display: none;
+      background: var(--panel-2);
+      padding: 8px 16px;
+      border-bottom: 1px solid var(--border);
+      align-items: center;
+      gap: 12px;
+      font-size: 13px;
+    }
+    .progress-wrap.visible { display: flex; }
+    .progress-bar {
+      flex: 1;
+      height: 8px;
+      background: var(--bg);
+      border-radius: 99px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      transition: width 0.15s;
+    }
+
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 330px 1fr;
+      min-height: 0;
+    }
+    .sidebar {
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      overflow-y: auto;
+      padding: 8px;
+    }
+    .list-item {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      padding: 6px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      border: 1px solid transparent;
+      margin-bottom: 4px;
+    }
+    .list-item:hover { background: var(--panel-2); }
+    .list-item.active { background: #263145; border-color: var(--accent); }
+    .list-item img {
+      width: 58px;
+      height: 44px;
+      object-fit: cover;
+      border-radius: 4px;
+      background: #000;
+    }
+    .list-meta { min-width: 0; flex: 1; }
+    .list-name { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .list-sub { font-size: 11px; color: var(--muted); display: flex; gap: 6px; margin-top: 2px; align-items: center; }
+
+    .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+    .dot.best { background: var(--green); }
+    .dot.duplicate { background: var(--yellow); }
+    .dot.reject { background: var(--red); }
+    .dot.ok { background: #5a6270; }
+
+    .stage {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      padding: 12px 16px;
+      overflow-y: auto;
+    }
+    .empty-state {
+      margin: auto;
+      text-align: center;
+      max-width: 520px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+    .viewer-header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+    }
+    .badge {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 99px;
+      font-weight: 600;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+    }
+    .badge.green { border-color: var(--green); color: var(--green); }
+    .badge.yellow { border-color: var(--yellow); color: var(--yellow); }
+    .badge.red { border-color: var(--red); color: var(--red); }
+    .badge.orange { border-color: var(--orange); color: var(--orange); }
+
+    .single-grid {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr 340px;
+      gap: 12px;
+      min-height: 0;
+    }
+    .img-box {
+      background: #0b0c0e;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      overflow: hidden;
+      min-height: 300px;
+    }
+    .img-box img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+    }
+    .crop-panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .crop-panel img {
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      object-fit: cover;
+      border-radius: 6px;
+      background: #000;
+      border: 1px solid var(--border);
+    }
+    .action-row { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+    .btn-best.active { background: #1e6b43; border-color: var(--green); }
+    .btn-dup.active { background: #6b5916; border-color: var(--yellow); }
+    .btn-rej.active { background: #6b231e; border-color: var(--red); }
+    .btn-ok.active { background: #363d49; border-color: #9aa3b2; }
+
+    .burst-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+    }
+    .burst-card {
+      background: var(--panel);
+      border: 2px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .burst-card.decision-best { border-color: var(--green); }
+    .burst-card.decision-duplicate { border-color: var(--yellow); }
+    .burst-card.decision-reject { border-color: var(--red); opacity: 0.78; }
+    .burst-img-wrap {
+      background: #0b0c0e;
+      border-radius: 6px;
+      height: 240px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      cursor: pointer;
+    }
+    .burst-img-wrap img { max-width: 100%; max-height: 100%; object-fit: contain; }
+
+    .kbd-bar {
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      padding: 6px 16px;
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    kbd {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-size: 11px;
+      color: var(--text);
+    }
+    .toast {
+      position: fixed;
+      bottom: 44px;
+      right: 20px;
+      background: #1f2937;
+      border: 1px solid var(--accent);
+      color: #fff;
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      display: none;
+      max-width: 440px;
+      z-index: 50;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <span class="brand">Photo Culler</span>
+    <select id="folderSelect" title="Offene Ordner aus E:\Bilder">
+      <option value="">Offenen Ordner wählen…</option>
+    </select>
+    <input id="folderInput" type="text" placeholder="Oder Pfad eingeben, z. B. E:\Bilder\2025\2025-03 Arco" />
+    <label style="font-size:12px;color:var(--muted)" title="Unterhalb dieses Werts wird ein Bild als unscharf markiert">
+      Unschärfe-Schwelle:
+      <input id="blurThreshold" type="number" value="82" min="20" max="250" style="width:64px" />
+    </label>
+    <button class="primary" id="scanBtn">Scannen</button>
+    <button id="rescanBtn" title="Cache ignorieren und neu analysieren">Neu scannen</button>
+  </header>
+
+  <div class="progress-wrap" id="progressWrap">
+    <span id="progressText">Analysiere…</span>
+    <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+  </div>
+
+  <div class="toolbar">
+    <div class="tab active" data-filter="all">Alle (<span id="cAll">0</span>)</div>
+    <div class="tab" data-filter="bursts">Serien / Doppelte (<span id="cBursts">0</span>)</div>
+    <div class="tab" data-filter="issues">Unscharf / Fehlfokus (<span id="cIssues">0</span>)</div>
+    <div class="tab" data-filter="best">Favoriten Grün (<span id="cBest">0</span>)</div>
+    <div class="tab" data-filter="reject">Aussortiert Rot (<span id="cReject">0</span>)</div>
+    <div class="spacer"></div>
+    <button id="toggleCropBtn" title="Leertaste">100%-Fokus-Crop (Space)</button>
+    <button class="success" id="exportXmpBtn" disabled>XMP für Capture One schreiben</button>
+    <button class="danger" id="moveRejectedBtn" disabled>Rote nach _Aussortiert verschieben</button>
+  </div>
+
+  <main>
+    <div class="sidebar" id="sidebar"></div>
+    <div class="stage" id="stage">
+      <div class="empty-state">
+        <h3>Bereit zum Aussortieren</h3>
+        <p>Wähle oben einen deiner offenen Ordner (z. B. <code>2025-03 Arco</code>) und klicke auf <b>Scannen</b>.<br/>
+        Das Tool gruppiert Serien automatisch, prüft Schärfe &amp; Gesichtsfokus und schreibt sichere <code>.xmp</code>-Markierungen für Capture One 20.</p>
+      </div>
+    </div>
+  </main>
+
+  <div class="kbd-bar">
+    <span><kbd>←</kbd> <kbd>→</kbd> Navigieren</span>
+    <span><kbd>3</kbd> Grün (Top)</span>
+    <span><kbd>2</kbd> Gelb (Duplikat)</span>
+    <span><kbd>1</kbd> Rot (Aussortieren)</span>
+    <span><kbd>0</kbd> Neutral</span>
+    <span><kbd>Space</kbd> 100%-Fokus-Crop an/aus</span>
+    <span class="spacer"></span>
+    <span class="stats" id="captureOneHint">In Capture One 20: Ctrl+A → Image → Load Metadata</span>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const state = {
+      folder: "",
+      items: [],
+      filter: "all",
+      selectedIndex: 0,
+      cropMode: false,
+      pollTimer: null,
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function showToast(msg) {
+      const el = $("toast");
+      el.textContent = msg;
+      el.style.display = "block";
+      clearTimeout(el._t);
+      el._t = setTimeout(() => { el.style.display = "none"; }, 4500);
+    }
+
+    async function loadFolders() {
+      const res = await fetch("/api/folders");
+      const data = await res.json();
+      const sel = $("folderSelect");
+      const openOnly = data.folders.filter((f) => f.is_open);
+      const rest = data.folders.filter((f) => !f.is_open);
+      const addGroup = (label, list) => {
+        if (!list.length) return;
+        const grp = document.createElement("optgroup");
+        grp.label = label;
+        for (const f of list) {
+          const opt = document.createElement("option");
+          opt.value = f.path;
+          opt.textContent = `${f.year} / ${f.name}`;
+          grp.appendChild(opt);
+        }
+        sel.appendChild(grp);
+      };
+      addGroup(`Offene Projekte (${openOnly.length})`, openOnly);
+      addGroup(`Weitere Projekte (${rest.length})`, rest);
+    }
+
+    $("folderSelect").addEventListener("change", (e) => {
+      if (e.target.value) $("folderInput").value = e.target.value;
+    });
+
+    function filteredItems() {
+      const items = state.items;
+      if (state.filter === "bursts") return items.filter((i) => i.burst_size >= 2);
+      if (state.filter === "issues") return items.filter((i) => i.blurry || i.misfocus);
+      if (state.filter === "best") return items.filter((i) => i.decision === "best");
+      if (state.filter === "reject") return items.filter((i) => i.decision === "reject");
+      return items;
+    }
+
+    function updateCounts() {
+      $("cAll").textContent = state.items.length;
+      $("cBursts").textContent = state.items.filter((i) => i.burst_size >= 2).length;
+      $("cIssues").textContent = state.items.filter((i) => i.blurry || i.misfocus).length;
+      $("cBest").textContent = state.items.filter((i) => i.decision === "best").length;
+      $("cReject").textContent = state.items.filter((i) => i.decision === "reject").length;
+      $("exportXmpBtn").disabled = state.items.length === 0;
+      $("moveRejectedBtn").disabled = state.items.filter((i) => i.decision === "reject").length === 0;
+    }
+
+    function thumbUrl(path, size = 400) {
+      return `/api/thumb?path=${encodeURIComponent(path)}&size=${size}`;
+    }
+
+    function cropUrl(item, size = 480) {
+      return `/api/crop?path=${encodeURIComponent(item.path)}&x=${item.focus_x}&y=${item.focus_y}&size=${size}`;
+    }
+
+    function renderSidebar() {
+      const list = filteredItems();
+      const sb = $("sidebar");
+      sb.innerHTML = "";
+      if (state.selectedIndex >= list.length) state.selectedIndex = Math.max(0, list.length - 1);
+
+      list.forEach((item, idx) => {
+        const div = document.createElement("div");
+        div.className = "list-item" + (idx === state.selectedIndex ? " active" : "");
+        div.onclick = () => { state.selectedIndex = idx; renderAll(); };
+
+        const img = document.createElement("img");
+        img.loading = "lazy";
+        img.src = thumbUrl(item.path, 220);
+
+        const meta = document.createElement("div");
+        meta.className = "list-meta";
+        const tags = [];
+        if (item.burst_id) tags.push(item.burst_id);
+        tags.push(`S:${item.subject_sharpness}`);
+        if (item.misfocus) tags.push("Fehlfokus");
+        else if (item.blurry) tags.push("Unscharf");
+
+        meta.innerHTML = `
+          <div class="list-name">${item.filename}</div>
+          <div class="list-sub">
+            <span class="dot ${item.decision}"></span>
+            <span>${tags.join(" · ")}</span>
+          </div>
+        `;
+        div.appendChild(img);
+        div.appendChild(meta);
+        sb.appendChild(div);
+      });
+    }
+
+    function decisionLabel(d) {
+      return { best: "Grün (Top / 5★)", duplicate: "Gelb (Duplikat / 3★)", reject: "Rot (Weg / 1★)", ok: "Neutral" }[d] || d;
+    }
+
+    async function setDecision(item, decision) {
+      item.decision = decision;
+      renderAll();
+      await fetch("/api/decision", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: item.path, decision }),
+      });
+    }
+
+    async function pickBurstBest(burstId, bestPath, rejectOthers) {
+      for (const it of state.items) {
+        if (it.burst_id === burstId) {
+          it.decision = it.path === bestPath ? "best" : (rejectOthers ? "reject" : "duplicate");
+        }
+      }
+      renderAll();
+      await fetch("/api/burst-best", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ burst_id: burstId, best_path: bestPath, reject_others: rejectOthers }),
+      });
+    }
+
+    function renderStage() {
+      const stage = $("stage");
+      const list = filteredItems();
+      if (!list.length) {
+        stage.innerHTML = `<div class="empty-state"><p>Keine Bilder in diesem Filter.</p></div>`;
+        return;
+      }
+      const cur = list[state.selectedIndex];
+
+      // In bursts tab (or if item is part of a burst and user wants side-by-side)
+      if (state.filter === "bursts" && cur.burst_id) {
+        const burstMembers = state.items.filter((i) => i.burst_id === cur.burst_id);
+        stage.innerHTML = `
+          <div class="viewer-header">
+            <b>Serie ${cur.burst_id}</b>
+            <span class="badge">${burstMembers.length} ähnliche Bilder</span>
+            <span class="stats">Klicke ein Bild oder „Als Beste wählen“, um die schärfste Aufnahme zu markieren.</span>
+          </div>
+          <div class="burst-grid" id="burstGrid"></div>
+        `;
+        const grid = $("burstGrid");
+        for (const m of burstMembers) {
+          const card = document.createElement("div");
+          card.className = `burst-card decision-${m.decision}`;
+          const imgSrc = state.cropMode ? cropUrl(m, 420) : thumbUrl(m.path, 700);
+          card.innerHTML = `
+            <div class="burst-img-wrap"><img src="${imgSrc}" /></div>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
+              <b>${m.filename}</b>
+              <span class="badge ${m.is_burst_best ? 'green' : ''}">Schärfe ${m.subject_sharpness}${m.face_count ? ' (Gesicht)' : ''}</span>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              ${m.misfocus ? '<span class="badge orange">Fehlfokus</span>' : ''}
+              ${m.blurry ? '<span class="badge red">Unscharf</span>' : ''}
+              <span class="badge">${decisionLabel(m.decision)}</span>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="primary" style="flex:1" data-act="best">Beste (Rest Gelb)</button>
+              <button class="success" style="flex:1" data-act="best-rej">Beste (Rest Rot)</button>
+              <button class="danger" data-act="rej">Rot</button>
+            </div>
+          `;
+          card.querySelector(".burst-img-wrap").onclick = () => {
+            state.cropMode = !state.cropMode;
+            renderStage();
+          };
+          card.querySelector('[data-act="best"]').onclick = () => pickBurstBest(m.burst_id, m.path, false);
+          card.querySelector('[data-act="best-rej"]').onclick = () => pickBurstBest(m.burst_id, m.path, true);
+          card.querySelector('[data-act="rej"]').onclick = () => setDecision(m, "reject");
+          grid.appendChild(card);
+        }
+        return;
+      }
+
+      const mainImgSrc = state.cropMode ? cropUrl(cur, 800) : thumbUrl(cur.path, 1400);
+      stage.innerHTML = `
+        <div class="viewer-header">
+          <b>${cur.filename}</b>
+          <span class="badge">${cur.width} × ${cur.height}</span>
+          <span class="badge">Schärfe: ${cur.sharpness}</span>
+          ${cur.face_count ? `<span class="badge">Gesichtsschärfe: ${cur.face_sharpness}</span>` : ''}
+          ${cur.burst_id ? `<span class="badge yellow">Serie ${cur.burst_id} (${cur.burst_size}×)</span>` : ''}
+          ${cur.misfocus ? `<span class="badge orange">Fehlfokus</span>` : ''}
+          ${cur.blurry ? `<span class="badge red">Unscharf</span>` : ''}
+        </div>
+        <div class="single-grid">
+          <div class="img-box">
+            <img src="${mainImgSrc}" alt="${cur.filename}" />
+          </div>
+          <div class="crop-panel">
+            <div style="font-size:12px;color:var(--muted);display:flex;justify-content:space-between;">
+              <span>100%-Fokus-Crop (${cur.face_count ? 'Gesicht' : 'Schärfezentrum'})</span>
+              <span>${decisionLabel(cur.decision)}</span>
+            </div>
+            <img src="${cropUrl(cur, 420)}" alt="Focus Crop" />
+            <div class="action-row">
+              <button class="btn-best ${cur.decision === 'best' ? 'active' : ''}" data-dec="best">3 · Grün (Top)</button>
+              <button class="btn-dup ${cur.decision === 'duplicate' ? 'active' : ''}" data-dec="duplicate">2 · Gelb (Duplikat)</button>
+              <button class="btn-rej ${cur.decision === 'reject' ? 'active' : ''}" data-dec="reject">1 · Rot (Weg)</button>
+              <button class="btn-ok ${cur.decision === 'ok' ? 'active' : ''}" data-dec="ok">0 · Neutral</button>
+            </div>
+            ${cur.burst_id ? `<button class="primary" id="jumpBurstBtn">Serie ${cur.burst_id} vergleichen →</button>` : ''}
+          </div>
+        </div>
+      `;
+      stage.querySelectorAll("[data-dec]").forEach((btn) => {
+        btn.onclick = () => setDecision(cur, btn.dataset.dec);
+      });
+      const jb = $("jumpBurstBtn");
+      if (jb) {
+        jb.onclick = () => {
+          state.filter = "bursts";
+          document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.filter === "bursts"));
+          const newIdx = filteredItems().findIndex((i) => i.path === cur.path);
+          state.selectedIndex = Math.max(0, newIdx);
+          renderAll();
+        };
+      }
+    }
+
+    function renderAll() {
+      updateCounts();
+      renderSidebar();
+      renderStage();
+      const activeEl = $("sidebar").querySelector(".list-item.active");
+      if (activeEl) activeEl.scrollIntoView({ block: "nearest" });
+    }
+
+    async function startScan(forceRescan = false) {
+      const folder = $("folderInput").value.trim();
+      if (!folder) { showToast("Bitte zuerst einen Ordner wählen."); return; }
+      state.folder = folder;
+      const blurThreshold = Number($("blurThreshold").value) || 82;
+
+      const res = await fetch("/api/scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ folder, blur_threshold: blurThreshold, force_rescan: forceRescan }),
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        showToast("Fehler: " + (err.detail || res.statusText));
+        return;
+      }
+      const info = await res.json();
+      if (info.cached) {
+        await fetchScanResult();
+        showToast(`Aus Cache geladen (${info.count} Bilder).`);
+        return;
+      }
+      $("progressWrap").classList.add("visible");
+      $("scanBtn").disabled = true;
+      clearInterval(state.pollTimer);
+      state.pollTimer = setInterval(pollScan, 350);
+    }
+
+    async function pollScan() {
+      const res = await fetch("/api/scan-status");
+      const data = await res.json();
+      const pct = data.total > 0 ? Math.round((data.done / data.total) * 100) : 0;
+      $("progressText").textContent = `Analysiere ${data.done} / ${data.total} Bilder (${pct}%)…`;
+      $("progressFill").style.width = `${pct}%`;
+
+      if (data.status === "done") {
+        clearInterval(state.pollTimer);
+        $("progressWrap").classList.remove("visible");
+        $("scanBtn").disabled = false;
+        state.items = data.items;
+        state.selectedIndex = 0;
+        renderAll();
+        showToast(`Scan fertig: ${data.items.length} Bilder analysiert.`);
+      } else if (data.status === "error") {
+        clearInterval(state.pollTimer);
+        $("progressWrap").classList.remove("visible");
+        $("scanBtn").disabled = false;
+        showToast("Fehler beim Scan: " + data.error);
+      }
+    }
+
+    async function fetchScanResult() {
+      const res = await fetch("/api/scan-status");
+      const data = await res.json();
+      state.items = data.items || [];
+      state.selectedIndex = 0;
+      renderAll();
+    }
+
+    $("scanBtn").onclick = () => startScan(false);
+    $("rescanBtn").onclick = () => startScan(true);
+    $("toggleCropBtn").onclick = () => { state.cropMode = !state.cropMode; renderStage(); };
+
+    document.querySelectorAll(".tab").forEach((tab) => {
+      tab.onclick = () => {
+        state.filter = tab.dataset.filter;
+        state.selectedIndex = 0;
+        document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
+        tab.classList.add("active");
+        renderAll();
+      };
+    });
+
+    $("exportXmpBtn").onclick = async () => {
+      const res = await fetch("/api/export-xmp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ folder: state.folder }),
+      });
+      const data = await res.json();
+      showToast(`${data.written} XMP-Dateien geschrieben. In Capture One: Ctrl+A → Image → Load Metadata`);
+    };
+
+    $("moveRejectedBtn").onclick = async () => {
+      const cnt = state.items.filter((i) => i.decision === "reject").length;
+      if (!confirm(`${cnt} rot markierte Dateien sicher in den Unterordner _Aussortiert verschieben?`)) return;
+      const res = await fetch("/api/move-rejected", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ folder: state.folder }),
+      });
+      const data = await res.json();
+      await fetchScanResult();
+      showToast(`${data.moved} Dateien nach _Aussortiert verschoben.`);
+    };
+
+    document.addEventListener("keydown", (e) => {
+      if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
+      const list = filteredItems();
+      if (!list.length) return;
+      const cur = list[state.selectedIndex];
+
+      if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+        e.preventDefault();
+        state.selectedIndex = Math.min(list.length - 1, state.selectedIndex + 1);
+        renderAll();
+      } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+        e.preventDefault();
+        state.selectedIndex = Math.max(0, state.selectedIndex - 1);
+        renderAll();
+      } else if (e.key === " ") {
+        e.preventDefault();
+        state.cropMode = !state.cropMode;
+        renderStage();
+      } else if (e.key === "1") {
+        setDecision(cur, "reject");
+        if (state.selectedIndex < list.length - 1) { state.selectedIndex++; renderAll(); }
+      } else if (e.key === "2") {
+        setDecision(cur, "duplicate");
+        if (state.selectedIndex < list.length - 1) { state.selectedIndex++; renderAll(); }
+      } else if (e.key === "3") {
+        setDecision(cur, "best");
+        if (state.selectedIndex < list.length - 1) { state.selectedIndex++; renderAll(); }
+      } else if (e.key === "0") {
+        setDecision(cur, "ok");
+      }
+    });
+
+    loadFolders();
+  </script>
+</body>
+</html>
