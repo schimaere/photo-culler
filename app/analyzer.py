@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -11,6 +12,8 @@ import numpy as np
 from PIL import Image
 
 from app.preview import load_oriented_preview, read_capture_timestamp
+
+_thread_local = threading.local()
 
 
 def _load_cascade(filename: str) -> Optional[Any]:
@@ -22,8 +25,16 @@ def _load_cascade(filename: str) -> Optional[Any]:
     return None if cascade.empty() else cascade
 
 
-_FRONTAL_CASCADE = _load_cascade("haarcascade_frontalface_default.xml")
-_PROFILE_CASCADE = _load_cascade("haarcascade_profileface.xml")
+def _get_cascades() -> tuple[Optional[Any], Optional[Any]]:
+    """Return thread-local CascadeClassifier instances (OpenCV cascades are not thread-safe)."""
+    cascades = getattr(_thread_local, "cascades", None)
+    if cascades is None:
+        cascades = (
+            _load_cascade("haarcascade_frontalface_default.xml"),
+            _load_cascade("haarcascade_profileface.xml"),
+        )
+        _thread_local.cascades = cascades
+    return cascades
 
 
 @dataclass
@@ -108,19 +119,23 @@ def _tile_sharpness_map(
 
 
 def _detect_faces(gray: np.ndarray) -> list[tuple[int, int, int, int]]:
-    if _FRONTAL_CASCADE is None and _PROFILE_CASCADE is None:
+    frontal, profile = _get_cascades()
+    if frontal is None and profile is None:
         return []
     h, w = gray.shape
     min_dim = max(36, int(min(h, w) * 0.045))
     faces: Any = ()
-    if _FRONTAL_CASCADE is not None:
-        faces = _FRONTAL_CASCADE.detectMultiScale(
-            gray, scaleFactor=1.12, minNeighbors=5, minSize=(min_dim, min_dim)
-        )
-    if len(faces) == 0 and _PROFILE_CASCADE is not None:
-        faces = _PROFILE_CASCADE.detectMultiScale(
-            gray, scaleFactor=1.15, minNeighbors=5, minSize=(min_dim, min_dim)
-        )
+    try:
+        if frontal is not None:
+            faces = frontal.detectMultiScale(
+                gray, scaleFactor=1.12, minNeighbors=5, minSize=(min_dim, min_dim)
+            )
+        if len(faces) == 0 and profile is not None:
+            faces = profile.detectMultiScale(
+                gray, scaleFactor=1.15, minNeighbors=5, minSize=(min_dim, min_dim)
+            )
+    except cv2.error:
+        return []
     if len(faces) == 0:
         return []
     return [(int(x), int(y), int(fw), int(fh)) for (x, y, fw, fh) in faces]

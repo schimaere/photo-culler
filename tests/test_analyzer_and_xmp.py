@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter
@@ -78,6 +79,20 @@ class TestAnalyzerAndXmp(unittest.TestCase):
         self.assertEqual(by_name["high.arw"]["suggestion"], "best")
         self.assertEqual(by_name["good.arw"]["suggestion"], "duplicate")
         self.assertFalse(by_name["good.arw"]["blurry"])
+
+    def test_multithreaded_analyze_does_not_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            paths = []
+            for i in range(16):
+                p = tmp / f"IMG_{i:02d}.jpg"
+                img = Image.new("RGB", (600, 400), (40 + i, 80, 120))
+                ImageDraw.Draw(img).rectangle([100, 80, 300, 300], fill=(230, 230, 230))
+                img.save(p, quality=90)
+                paths.append(p)
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                results = list(pool.map(analyze_image, paths))
+            self.assertEqual(len(results), 16)
 
     def test_xmp_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

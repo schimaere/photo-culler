@@ -148,11 +148,17 @@ def _run_scan_worker(req: ScanRequest) -> None:
                 for p in files
             }
             for fut in as_completed(futures):
-                m = fut.result()
-                metrics_list.append(m)
+                src_path = futures[fut]
+                try:
+                    m = fut.result()
+                    metrics_list.append(m)
+                    cur_name = m.filename
+                except Exception as img_exc:
+                    cur_name = src_path.name
+                    print(f"[Scan] Übersprungen ({src_path.name}): {img_exc}", flush=True)
                 with _state_lock:
                     _scan_state["done"] += 1
-                    _scan_state["current_file"] = m.filename
+                    _scan_state["current_file"] = cur_name
                     done_now = _scan_state["done"]
                     total_now = _scan_state["total"]
                 if done_now % 25 == 0 or done_now == total_now:
