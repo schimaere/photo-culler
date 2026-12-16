@@ -12,6 +12,7 @@ from PIL import Image
 
 from app.preview import load_oriented_preview, read_capture_timestamp
 
+
 def _load_cascade(filename: str) -> Optional[Any]:
     cls = getattr(cv2, "CascadeClassifier", None)
     data = getattr(cv2, "data", None)
@@ -36,8 +37,10 @@ class PhotoMetrics:
     subject_sharpness: float
     face_count: int
     face_sharpness: Optional[float]
+    face_box: Optional[list[float]]
     focus_x: float
     focus_y: float
+    is_night: bool
     misfocus: bool
     blurry: bool
     dhash: int
@@ -64,15 +67,20 @@ def _tenengrad_and_laplacian(gray_region: np.ndarray) -> float:
     tenengrad = float(np.mean(gx * gx + gy * gy))
     lap = cv2.Laplacian(gray_region, cv2.CV_32F, ksize=3)
     lap_var = float(np.var(lap))
-    # Combined normalized score tuned for 1200px long-edge previews
-    return float(np.sqrt(tenengrad) * 1.15 + np.sqrt(lap_var) * 2.2)
+    # Scaled so denoised 1200px previews stay in an intuitive ~0-400 range
+    return float(np.sqrt(tenengrad) * 1.35 + np.sqrt(lap_var) * 2.6)
 
 
-def _tile_sharpness_map(gray: np.ndarray, grid: int = 8) -> tuple[float, float, float, float]:
+def _tile_sharpness_map(
+    gray: np.ndarray,
+    grid: int = 8,
+    is_night: bool = False,
+) -> tuple[float, float, float, float]:
     """Divide image into grid x grid tiles, ignoring flat background tiles."""
     h, w = gray.shape
     th = max(16, h // grid)
     tw = max(16, w // grid)
+    min_std = 3.0 if is_night else 6.0
 
     tiles: list[tuple[float, float, float]] = []
     for r in range(grid):
@@ -83,7 +91,7 @@ def _tile_sharpness_map(gray: np.ndarray, grid: int = 8) -> tuple[float, float, 
             x1 = w if c == grid - 1 else (c + 1) * tw
             patch = gray[y0:y1, x0:x1]
             # Skip near-uniform sky/dark patches so they don't dilute sharpness
-            if float(np.std(patch)) < 6.0:
+            if float(np.std(patch)) < min_std:
                 score = 0.0
             else:
                 score = _tenengrad_and_laplacian(patch)
@@ -141,31 +149,44 @@ def analyze_image(
     gray = cv2.cvtColor(np.asarray(work_img), cv2.COLOR_RGB2GRAY)
     wh, ww = gray.shape
 
+    # Gentle Gaussian smoothing on sharpness copy suppresses high-ISO sensor noise
+    meas_gray = cv2.GaussianBlur(gray, (3, 3), 0.7)
+    is_night = float(np.percentile(gray, 75)) < 48.0
+
     dhash = _compute_dhash(gray)
-    top_mean, peak_score, peak_x, peak_y = _tile_sharpness_map(gray, grid=8)
+    top_mean, peak_score, peak_x, peak_y = _tile_sharpness_map(
+        meas_gray, grid=8, is_night=is_night
+    )
 
     faces = _detect_faces(gray)
     face_count = len(faces)
     face_sharpness: Optional[float] = None
+    face_box: Optional[list[float]] = None
     misfocus = False
     focus_x, focus_y = peak_x, peak_y
 
+    effective_threshold = blur_threshold * (0.55 if is_night else 1.0)
+
     if faces:
-        # Pick largest detected face
         fx, fy, fw, fh = max(faces, key=lambda b: b[2] * b[3])
-        face_patch = gray[fy : fy + fh, fx : fx + fw]
+        face_patch = meas_gray[fy : fy + fh, fx : fx + fw]
         face_sharpness = round(_tenengrad_and_laplacian(face_patch), 1)
         focus_x = round((fx + fw / 2.0) / ww, 4)
         focus_y = round((fy + fh / 2.0) / wh, 4)
-        # Misfocus if background peak is sharp while face is soft
-        if face_sharpness < peak_score * 0.42 and face_sharpness < (blur_threshold * 1.35):
+        face_box = [
+            round(fx / ww, 4),
+            round(fy / wh, 4),
+            round(fw / ww, 4),
+            round(fh / wh, 4),
+        ]
+        if face_sharpness < peak_score * 0.42 and face_sharpness < (effective_threshold * 1.35):
             misfocus = True
         subject_sharpness = face_sharpness
     else:
         subject_sharpness = top_mean
 
-    blurry = (top_mean < blur_threshold) or (
-        face_sharpness is not None and face_sharpness < (blur_threshold * 0.85)
+    blurry = (top_mean < effective_threshold) or (
+        face_sharpness is not None and face_sharpness < (effective_threshold * 0.85)
     )
 
     return PhotoMetrics(
@@ -178,8 +199,10 @@ def analyze_image(
         subject_sharpness=round(subject_sharpness, 1),
         face_count=face_count,
         face_sharpness=face_sharpness,
+        face_box=face_box,
         focus_x=round(focus_x, 4),
         focus_y=round(focus_y, 4),
+        is_night=is_night,
         misfocus=misfocus,
         blurry=blurry,
         dhash=dhash,
@@ -188,8 +211,10 @@ def analyze_image(
 
 def group_and_suggest(
     items: list[PhotoMetrics],
-    burst_gap_sec: float = 3.5,
+    burst_gap_sec: float = 2.5,
     hash_threshold: int = 18,
+    group_static_dups: bool = False,
+    blur_threshold: float = 82.0,
 ) -> list[dict[str, Any]]:
     """Group chronologically sorted photos into bursts and assign culling suggestions."""
     ordered = sorted(items, key=lambda m: (m.timestamp, m.filename.lower()))
@@ -201,9 +226,9 @@ def group_and_suggest(
         prev = groups[-1][-1]
         dt = abs(cur.timestamp - prev.timestamp)
         dist = hamming_distance(cur.dhash, prev.dhash)
-        same_rapid_burst = dt <= 1.2 and dist <= 26
+        same_rapid_burst = dt <= min(1.2, burst_gap_sec) and dist <= 26
         same_scene_burst = dt <= burst_gap_sec and dist <= hash_threshold
-        near_identical_dup = dt <= 25.0 and dist <= 10
+        near_identical_dup = group_static_dups and (dt <= 25.0 and dist <= 10)
         if same_rapid_burst or same_scene_burst or near_identical_dup:
             groups[-1].append(cur)
         else:
@@ -219,7 +244,6 @@ def group_and_suggest(
         if is_burst:
             burst_counter += 1
             burst_id = f"B{burst_counter:03d}"
-            # Prefer sharp faces when faces are present in the burst
             has_faces = any(m.face_count > 0 for m in grp)
             if has_faces:
                 winner = max(
@@ -235,7 +259,14 @@ def group_and_suggest(
             best_score = winner.subject_sharpness
 
         for m in grp:
-            rel_blur = is_burst and (m.path != best_path) and (best_score > 0) and (m.subject_sharpness < best_score * 0.4)
+            eff_thresh = blur_threshold * (0.55 if m.is_night else 1.0)
+            rel_blur = (
+                is_burst
+                and (m.path != best_path)
+                and (best_score > 0)
+                and (m.subject_sharpness < best_score * 0.4)
+                and (m.subject_sharpness < eff_thresh * 1.5)
+            )
             is_blur = m.blurry or rel_blur
             if is_burst:
                 if m.path == best_path:
@@ -258,8 +289,10 @@ def group_and_suggest(
                     "subject_sharpness": m.subject_sharpness,
                     "face_count": m.face_count,
                     "face_sharpness": m.face_sharpness,
+                    "face_box": m.face_box,
                     "focus_x": m.focus_x,
                     "focus_y": m.focus_y,
+                    "is_night": m.is_night,
                     "misfocus": m.misfocus,
                     "blurry": is_blur,
                     "burst_id": burst_id,

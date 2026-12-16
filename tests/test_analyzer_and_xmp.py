@@ -1,4 +1,4 @@
-"""Unit tests for sharpness/burst grouping and XMP sidecar export."""
+"""Unit tests for sharpness/burst grouping, night tolerance, and XMP sidecar export."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter
 
-from app.analyzer import analyze_image, group_and_suggest
+from app.analyzer import PhotoMetrics, analyze_image, group_and_suggest
 from app.xmp import read_xmp_decision, write_xmp_decision
 
 
@@ -19,7 +19,6 @@ class TestAnalyzerAndXmp(unittest.TestCase):
             sharp_path = tmp / "IMG_001.jpg"
             blurry_path = tmp / "IMG_002.jpg"
 
-            # High-contrast pattern image
             img = Image.new("RGB", (800, 600), (20, 20, 20))
             draw = ImageDraw.Draw(img)
             for x in range(40, 760, 24):
@@ -31,7 +30,7 @@ class TestAnalyzerAndXmp(unittest.TestCase):
 
             m_sharp = analyze_image(sharp_path)
             m_blur = analyze_image(blurry_path)
-            m_blur.timestamp = m_sharp.timestamp + 0.5  # simulate burst
+            m_blur.timestamp = m_sharp.timestamp + 0.5
 
             self.assertGreater(m_sharp.sharpness, m_blur.sharpness * 2)
             grouped = group_and_suggest([m_blur, m_sharp])
@@ -39,6 +38,46 @@ class TestAnalyzerAndXmp(unittest.TestCase):
             self.assertEqual(by_name["IMG_001.jpg"]["burst_id"], by_name["IMG_002.jpg"]["burst_id"])
             self.assertEqual(by_name["IMG_001.jpg"]["suggestion"], "best")
             self.assertEqual(by_name["IMG_002.jpg"]["suggestion"], "reject")
+
+    def test_tripod_shots_not_grouped_by_default(self) -> None:
+        m1 = PhotoMetrics(
+            path="a.arw", filename="a.arw", timestamp=100.0, width=1600, height=1080,
+            sharpness=200.0, subject_sharpness=200.0, face_count=0, face_sharpness=None,
+            face_box=None, focus_x=0.5, focus_y=0.5, is_night=True, misfocus=False,
+            blurry=False, dhash=123456789,
+        )
+        m2 = PhotoMetrics(
+            path="b.arw", filename="b.arw", timestamp=108.0, width=1600, height=1080,
+            sharpness=210.0, subject_sharpness=210.0, face_count=0, face_sharpness=None,
+            face_box=None, focus_x=0.5, focus_y=0.5, is_night=True, misfocus=False,
+            blurry=False, dhash=123456789,
+        )
+        default_grouped = group_and_suggest([m1, m2], burst_gap_sec=2.5, group_static_dups=False)
+        self.assertIsNone(default_grouped[0]["burst_id"])
+        self.assertIsNone(default_grouped[1]["burst_id"])
+
+        static_grouped = group_and_suggest([m1, m2], burst_gap_sec=2.5, group_static_dups=True)
+        self.assertIsNotNone(static_grouped[0]["burst_id"])
+        self.assertEqual(static_grouped[0]["burst_id"], static_grouped[1]["burst_id"])
+
+    def test_sharp_duplicate_not_marked_reject_by_outlier(self) -> None:
+        m_high = PhotoMetrics(
+            path="high.arw", filename="high.arw", timestamp=100.0, width=1600, height=1080,
+            sharpness=600.0, subject_sharpness=600.0, face_count=0, face_sharpness=None,
+            face_box=None, focus_x=0.5, focus_y=0.5, is_night=False, misfocus=False,
+            blurry=False, dhash=999999,
+        )
+        m_good = PhotoMetrics(
+            path="good.arw", filename="good.arw", timestamp=100.5, width=1600, height=1080,
+            sharpness=220.0, subject_sharpness=220.0, face_count=0, face_sharpness=None,
+            face_box=None, focus_x=0.5, focus_y=0.5, is_night=False, misfocus=False,
+            blurry=False, dhash=999999,
+        )
+        grouped = group_and_suggest([m_high, m_good], blur_threshold=82.0)
+        by_name = {g["filename"]: g for g in grouped}
+        self.assertEqual(by_name["high.arw"]["suggestion"], "best")
+        self.assertEqual(by_name["good.arw"]["suggestion"], "duplicate")
+        self.assertFalse(by_name["good.arw"]["blurry"])
 
     def test_xmp_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

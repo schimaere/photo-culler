@@ -44,7 +44,8 @@ _scan_state: dict[str, Any] = {
 class ScanRequest(BaseModel):
     folder: str
     blur_threshold: float = 82.0
-    burst_gap_sec: float = 3.5
+    burst_gap_sec: float = 2.5
+    group_static_dups: bool = False
     force_rescan: bool = False
 
 
@@ -160,6 +161,8 @@ def _run_scan_worker(req: ScanRequest) -> None:
         grouped = group_and_suggest(
             metrics_list,
             burst_gap_sec=req.burst_gap_sec,
+            group_static_dups=req.group_static_dups,
+            blur_threshold=req.blur_threshold,
         )
 
         # Preserve existing XMP decisions if present

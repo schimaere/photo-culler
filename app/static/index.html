@@ -209,11 +209,44 @@
       position: relative;
       overflow: hidden;
       min-height: 300px;
+      padding: 8px;
     }
-    .img-box img {
+    .img-wrap {
+      position: relative;
+      display: inline-block;
+      line-height: 0;
       max-width: 100%;
       max-height: 100%;
-      object-fit: contain;
+    }
+    .img-wrap img {
+      display: block;
+      max-width: 100%;
+      max-height: calc(100vh - 210px);
+      width: auto;
+      height: auto;
+    }
+    .focus-marker {
+      position: absolute;
+      pointer-events: none;
+      border: 2px solid #38bdf8;
+      box-shadow: 0 0 0 1px rgba(0,0,0,0.85), inset 0 0 0 1px rgba(0,0,0,0.65);
+      border-radius: 4px;
+    }
+    .focus-marker.point {
+      width: 44px;
+      height: 44px;
+      transform: translate(-50%, -50%);
+    }
+    .focus-marker.point::before,
+    .focus-marker.point::after {
+      content: "";
+      position: absolute;
+      background: #38bdf8;
+    }
+    .focus-marker.point::before { left: 50%; top: 4px; bottom: 4px; width: 1px; opacity: 0.7; }
+    .focus-marker.point::after { top: 50%; left: 4px; right: 4px; height: 1px; opacity: 0.7; }
+    .focus-marker.face {
+      border-color: #2ecc71;
     }
     .crop-panel {
       background: var(--panel);
@@ -309,9 +342,17 @@
       <option value="">Offenen Ordner wählen…</option>
     </select>
     <input id="folderInput" type="text" placeholder="Oder Pfad eingeben, z. B. E:\Bilder\2025\2025-03 Arco" />
-    <label style="font-size:12px;color:var(--muted)" title="Unterhalb dieses Werts wird ein Bild als unscharf markiert">
-      Unschärfe-Schwelle:
-      <input id="blurThreshold" type="number" value="82" min="20" max="250" style="width:64px" />
+    <label style="font-size:12px;color:var(--muted)" title="Unterhalb dieses Werts wird ein Bild als unscharf markiert (bei Nachtfotos automatisch toleranter)">
+      Unschärfe:
+      <input id="blurThreshold" type="number" value="82" min="20" max="250" style="width:58px" />
+    </label>
+    <label style="font-size:12px;color:var(--muted)" title="Maximaler Zeitabstand in Sekunden zwischen Bildern einer Serie">
+      Burst (s):
+      <input id="burstGap" type="number" value="2.5" min="0.5" max="15" step="0.5" style="width:56px" />
+    </label>
+    <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:4px;" title="Wenn aktiv, werden auch sehr ähnliche Stativ-Aufnahmen bis 25s Abstand als Serie gruppiert">
+      <input id="groupStaticDups" type="checkbox" />
+      Stativ-Serien (25s)
     </label>
     <button class="primary" id="scanBtn">Scannen</button>
     <button id="rescanBtn" title="Cache ignorieren und neu analysieren">Neu scannen</button>
@@ -329,6 +370,7 @@
     <div class="tab" data-filter="best">Favoriten Grün (<span id="cBest">0</span>)</div>
     <div class="tab" data-filter="reject">Aussortiert Rot (<span id="cReject">0</span>)</div>
     <div class="spacer"></div>
+    <button id="toggleFocusBtn" title="Messpunkt / Gesicht im Bild anzeigen">Fokus-Punkt: An</button>
     <button id="toggleCropBtn" title="Leertaste">100%-Fokus-Crop (Space)</button>
     <button class="success" id="exportXmpBtn" disabled>XMP für Capture One schreiben</button>
     <button class="danger" id="moveRejectedBtn" disabled>Rote nach _Aussortiert verschieben</button>
@@ -365,6 +407,7 @@
       filter: "all",
       selectedIndex: 0,
       cropMode: false,
+      showFocusMarker: true,
       pollTimer: null,
     };
 
@@ -550,11 +593,21 @@
       }
 
       const mainImgSrc = state.cropMode ? cropUrl(cur, 800) : thumbUrl(cur.path, 1400);
+      let markerHtml = "";
+      if (!state.cropMode && state.showFocusMarker) {
+        if (cur.face_box && cur.face_box.length === 4) {
+          const [fx, fy, fw, fh] = cur.face_box;
+          markerHtml = `<div class="focus-marker face" style="left:${fx * 100}%;top:${fy * 100}%;width:${fw * 100}%;height:${fh * 100}%" title="Erkanntes Gesicht"></div>`;
+        } else {
+          markerHtml = `<div class="focus-marker point" style="left:${cur.focus_x * 100}%;top:${cur.focus_y * 100}%" title="Gemessenes Schärfezentrum"></div>`;
+        }
+      }
       stage.innerHTML = `
         <div class="viewer-header">
           <b>${cur.filename}</b>
           <span class="badge">${cur.width} × ${cur.height}</span>
           <span class="badge">Schärfe: ${cur.sharpness}</span>
+          ${cur.is_night ? `<span class="badge">Nacht/Dunkel</span>` : ''}
           ${cur.face_count ? `<span class="badge">Gesichtsschärfe: ${cur.face_sharpness}</span>` : ''}
           ${cur.burst_id ? `<span class="badge yellow">Serie ${cur.burst_id} (${cur.burst_size}×)</span>` : ''}
           ${cur.misfocus ? `<span class="badge orange">Fehlfokus</span>` : ''}
@@ -562,7 +615,10 @@
         </div>
         <div class="single-grid">
           <div class="img-box">
-            <img src="${mainImgSrc}" alt="${cur.filename}" />
+            <div class="img-wrap">
+              <img src="${mainImgSrc}" alt="${cur.filename}" />
+              ${markerHtml}
+            </div>
           </div>
           <div class="crop-panel">
             <div style="font-size:12px;color:var(--muted);display:flex;justify-content:space-between;">
@@ -608,11 +664,19 @@
       if (!folder) { showToast("Bitte zuerst einen Ordner wählen."); return; }
       state.folder = folder;
       const blurThreshold = Number($("blurThreshold").value) || 82;
+      const burstGap = Number($("burstGap").value) || 2.5;
+      const groupStaticDups = $("groupStaticDups").checked;
 
       const res = await fetch("/api/scan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ folder, blur_threshold: blurThreshold, force_rescan: forceRescan }),
+        body: JSON.stringify({
+          folder,
+          blur_threshold: blurThreshold,
+          burst_gap_sec: burstGap,
+          group_static_dups: groupStaticDups,
+          force_rescan: forceRescan,
+        }),
       });
       if (!res.ok) {
         const err = await res.json();
@@ -667,6 +731,11 @@
 
     $("scanBtn").onclick = () => startScan(false);
     $("rescanBtn").onclick = () => startScan(true);
+    $("toggleFocusBtn").onclick = () => {
+      state.showFocusMarker = !state.showFocusMarker;
+      $("toggleFocusBtn").textContent = `Fokus-Punkt: ${state.showFocusMarker ? "An" : "Aus"}`;
+      renderStage();
+    };
     $("toggleCropBtn").onclick = () => { state.cropMode = !state.cropMode; renderStage(); };
 
     document.querySelectorAll(".tab").forEach((tab) => {
