@@ -273,8 +273,14 @@
 
     .burst-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
       gap: 12px;
+    }
+    .burst-grid.cols-2 {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .burst-grid.cols-3 {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
     }
     .burst-card {
       background: var(--panel);
@@ -291,14 +297,35 @@
     .burst-img-wrap {
       background: #0b0c0e;
       border-radius: 6px;
-      height: 240px;
+      height: clamp(280px, 40vh, 460px);
+      padding: 6px;
       display: flex;
       align-items: center;
       justify-content: center;
       overflow: hidden;
       cursor: pointer;
     }
-    .burst-img-wrap img { max-width: 100%; max-height: 100%; object-fit: contain; }
+    .burst-grid.cols-2 .burst-img-wrap,
+    .burst-grid.cols-3 .burst-img-wrap {
+      height: calc(100vh - 285px);
+      min-height: 360px;
+    }
+    .burst-img-wrap .img-wrap {
+      display: inline-block;
+      max-height: 100%;
+      max-width: 100%;
+    }
+    .burst-img-wrap .img-wrap img {
+      max-width: 100%;
+      max-height: clamp(268px, 38vh, 448px);
+      width: auto;
+      height: auto;
+      object-fit: contain;
+    }
+    .burst-grid.cols-2 .burst-img-wrap .img-wrap img,
+    .burst-grid.cols-3 .burst-img-wrap .img-wrap img {
+      max-height: calc(100vh - 300px);
+    }
 
     .kbd-bar {
       background: var(--panel);
@@ -538,6 +565,15 @@
       });
     }
 
+    function renderFocusMarker(item) {
+      if (state.cropMode || !state.showFocusMarker) return "";
+      if (item.face_box && item.face_box.length === 4) {
+        const [fx, fy, fw, fh] = item.face_box;
+        return `<div class="focus-marker face" style="left:${fx * 100}%;top:${fy * 100}%;width:${fw * 100}%;height:${fh * 100}%" title="Erkanntes Gesicht"></div>`;
+      }
+      return `<div class="focus-marker point" style="left:${item.focus_x * 100}%;top:${item.focus_y * 100}%" title="Gemessenes Schärfezentrum"></div>`;
+    }
+
     function renderStage() {
       const stage = $("stage");
       const list = filteredItems();
@@ -550,21 +586,29 @@
       // In bursts tab (or if item is part of a burst and user wants side-by-side)
       if (state.filter === "bursts" && cur.burst_id) {
         const burstMembers = state.items.filter((i) => i.burst_id === cur.burst_id);
+        const gridClass = burstMembers.length === 2 ? "cols-2" : (burstMembers.length === 3 ? "cols-3" : "");
+        const thumbSize = burstMembers.length <= 2 ? 1400 : (burstMembers.length === 3 ? 1100 : 800);
+        const cropSize = burstMembers.length <= 2 ? 700 : 480;
         stage.innerHTML = `
           <div class="viewer-header">
             <b>Serie ${cur.burst_id}</b>
             <span class="badge">${burstMembers.length} ähnliche Bilder</span>
-            <span class="stats">Klicke ein Bild oder „Als Beste wählen“, um die schärfste Aufnahme zu markieren.</span>
+            <span class="stats">Klicke ein Bild für 100%-Zoom oder wähle direkt die beste Aufnahme.</span>
           </div>
-          <div class="burst-grid" id="burstGrid"></div>
+          <div class="burst-grid ${gridClass}" id="burstGrid"></div>
         `;
         const grid = $("burstGrid");
         for (const m of burstMembers) {
           const card = document.createElement("div");
           card.className = `burst-card decision-${m.decision}`;
-          const imgSrc = state.cropMode ? cropUrl(m, 420) : thumbUrl(m.path, 700);
+          const imgSrc = state.cropMode ? cropUrl(m, cropSize) : thumbUrl(m.path, thumbSize);
           card.innerHTML = `
-            <div class="burst-img-wrap"><img src="${imgSrc}" /></div>
+            <div class="burst-img-wrap">
+              <div class="img-wrap" style="height:auto;">
+                <img src="${imgSrc}" />
+                ${renderFocusMarker(m)}
+              </div>
+            </div>
             <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
               <b>${m.filename}</b>
               <span class="badge ${m.is_burst_best ? 'green' : ''}">Schärfe ${m.subject_sharpness}${m.face_count ? ' (Gesicht)' : ''}</span>
@@ -593,15 +637,7 @@
       }
 
       const mainImgSrc = state.cropMode ? cropUrl(cur, 800) : thumbUrl(cur.path, 1400);
-      let markerHtml = "";
-      if (!state.cropMode && state.showFocusMarker) {
-        if (cur.face_box && cur.face_box.length === 4) {
-          const [fx, fy, fw, fh] = cur.face_box;
-          markerHtml = `<div class="focus-marker face" style="left:${fx * 100}%;top:${fy * 100}%;width:${fw * 100}%;height:${fh * 100}%" title="Erkanntes Gesicht"></div>`;
-        } else {
-          markerHtml = `<div class="focus-marker point" style="left:${cur.focus_x * 100}%;top:${cur.focus_y * 100}%" title="Gemessenes Schärfezentrum"></div>`;
-        }
-      }
+      const markerHtml = renderFocusMarker(cur);
       stage.innerHTML = `
         <div class="viewer-header">
           <b>${cur.filename}</b>
