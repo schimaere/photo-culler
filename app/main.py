@@ -35,6 +35,7 @@ _scan_state: dict[str, Any] = {
     "folder": "",
     "total": 0,
     "done": 0,
+    "current_file": "",
     "error": "",
     "items": [],
 }
@@ -128,6 +129,8 @@ def _run_scan_worker(req: ScanRequest) -> None:
         with _state_lock:
             _scan_state["total"] = len(files)
             _scan_state["done"] = 0
+            _scan_state["current_file"] = ""
+        print(f"[Scan] Gestartet: {folder} ({len(files)} Dateien)", flush=True)
 
         if not files:
             with _state_lock:
@@ -148,6 +151,11 @@ def _run_scan_worker(req: ScanRequest) -> None:
                 metrics_list.append(m)
                 with _state_lock:
                     _scan_state["done"] += 1
+                    _scan_state["current_file"] = m.filename
+                    done_now = _scan_state["done"]
+                    total_now = _scan_state["total"]
+                if done_now % 25 == 0 or done_now == total_now:
+                    print(f"[Scan] {done_now}/{total_now} ({folder.name})", flush=True)
 
         grouped = group_and_suggest(
             metrics_list,
@@ -195,6 +203,7 @@ def start_scan(req: ScanRequest) -> dict[str, Any]:
         _scan_state["folder"] = str(folder)
         _scan_state["total"] = 0
         _scan_state["done"] = 0
+        _scan_state["current_file"] = ""
         _scan_state["error"] = ""
         _scan_state["items"] = []
 
@@ -210,6 +219,7 @@ def get_scan_status() -> dict[str, Any]:
             "folder": _scan_state["folder"],
             "total": _scan_state["total"],
             "done": _scan_state["done"],
+            "current_file": _scan_state["current_file"],
             "error": _scan_state["error"],
             "items": _scan_state["items"] if _scan_state["status"] == "done" else [],
         }

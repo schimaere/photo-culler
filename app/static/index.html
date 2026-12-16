@@ -635,13 +635,15 @@
       const res = await fetch("/api/scan-status");
       const data = await res.json();
       const pct = data.total > 0 ? Math.round((data.done / data.total) * 100) : 0;
-      $("progressText").textContent = `Analysiere ${data.done} / ${data.total} Bilder (${pct}%)…`;
+      const curName = data.current_file ? ` — ${data.current_file}` : "";
+      $("progressText").textContent = `Analysiere ${data.done} / ${data.total} Bilder (${pct}%)${curName}…`;
       $("progressFill").style.width = `${pct}%`;
 
       if (data.status === "done") {
         clearInterval(state.pollTimer);
         $("progressWrap").classList.remove("visible");
         $("scanBtn").disabled = false;
+        $("rescanBtn").disabled = false;
         state.items = data.items;
         state.selectedIndex = 0;
         renderAll();
@@ -650,6 +652,7 @@
         clearInterval(state.pollTimer);
         $("progressWrap").classList.remove("visible");
         $("scanBtn").disabled = false;
+        $("rescanBtn").disabled = false;
         showToast("Fehler beim Scan: " + data.error);
       }
     }
@@ -731,7 +734,36 @@
       }
     });
 
-    loadFolders();
+    async function restoreActiveScan() {
+      try {
+        const res = await fetch("/api/scan-status");
+        const data = await res.json();
+        if (data.folder) {
+          state.folder = data.folder;
+          $("folderInput").value = data.folder;
+          $("folderSelect").value = data.folder;
+        }
+        if (data.status === "scanning") {
+          $("progressWrap").classList.add("visible");
+          $("scanBtn").disabled = true;
+          $("rescanBtn").disabled = true;
+          await pollScan();
+          clearInterval(state.pollTimer);
+          state.pollTimer = setInterval(pollScan, 350);
+        } else if (data.status === "done" && data.items && data.items.length) {
+          state.items = data.items;
+          state.selectedIndex = 0;
+          renderAll();
+        } else if (data.status === "error" && data.error) {
+          showToast("Fehler beim letzten Scan: " + data.error);
+        }
+      } catch (_) {}
+    }
+
+    (async () => {
+      await loadFolders();
+      await restoreActiveScan();
+    })();
   </script>
 </body>
 </html>
