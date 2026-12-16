@@ -245,8 +245,28 @@
     }
     .focus-marker.point::before { left: 50%; top: 4px; bottom: 4px; width: 1px; opacity: 0.7; }
     .focus-marker.point::after { top: 50%; left: 4px; right: 4px; height: 1px; opacity: 0.7; }
-    .focus-marker.face {
-      border-color: #2ecc71;
+    .burst-img-wrap .img-wrap img.zoomed,
+    .img-wrap img.zoomed {
+      cursor: grab;
+      user-select: none;
+      -webkit-user-drag: none;
+    }
+    .burst-img-wrap .img-wrap img.zoomed:active,
+    .img-wrap img.zoomed:active {
+      cursor: grabbing;
+    }
+    .img-wrap img.pickable {
+      cursor: crosshair;
+    }
+    .burst-img-wrap .img-wrap img.pickable {
+      cursor: zoom-in;
+    }
+    .focus-marker.custom {
+      border-color: #f59e0b;
+    }
+    .focus-marker.custom::before,
+    .focus-marker.custom::after {
+      background: #f59e0b;
     }
     .crop-panel {
       background: var(--panel);
@@ -398,6 +418,7 @@
     <div class="tab" data-filter="reject">Aussortiert Rot (<span id="cReject">0</span>)</div>
     <div class="spacer"></div>
     <button id="toggleFocusBtn" title="Messpunkt / Gesicht im Bild anzeigen">Fokus-Punkt: An</button>
+    <button id="resetFocusBtn" title="Auf automatisch erkannten Fokus zurücksetzen (R)" disabled>Auto-Fokus (R)</button>
     <button id="toggleCropBtn" title="Leertaste">100%-Fokus-Crop (Space)</button>
     <button class="success" id="exportXmpBtn" disabled>XMP für Capture One schreiben</button>
     <button class="danger" id="moveRejectedBtn" disabled>Rote nach _Aussortiert verschieben</button>
@@ -420,7 +441,9 @@
     <span><kbd>2</kbd> Gelb (Duplikat)</span>
     <span><kbd>1</kbd> Rot (Aussortieren)</span>
     <span><kbd>0</kbd> Neutral</span>
-    <span><kbd>Space</kbd> 100%-Fokus-Crop an/aus</span>
+    <span><kbd>Space</kbd> 100%-Fokus-Crop</span>
+    <span><kbd>Klick / Ziehen</kbd> Ausschnitt wählen &amp; verschieben</span>
+    <span><kbd>R</kbd> Auto-Fokus</span>
     <span class="spacer"></span>
     <span class="stats" id="captureOneHint">In Capture One 20: Ctrl+A → Image → Load Metadata</span>
   </div>
@@ -435,6 +458,8 @@
       selectedIndex: 0,
       cropMode: false,
       showFocusMarker: true,
+      customFocus: null,
+      lastContextKey: "",
       pollTimer: null,
     };
 
@@ -497,8 +522,25 @@
       return `/api/thumb?path=${encodeURIComponent(path)}&size=${size}`;
     }
 
+    function clamp01(v) {
+      return Math.max(0, Math.min(1, v));
+    }
+
+    function activeFocus(item) {
+      return state.customFocus || { x: item.focus_x, y: item.focus_y };
+    }
+
+    function resetCustomFocusIfChanged(item) {
+      const key = (state.filter === "bursts" && item.burst_id) ? item.burst_id : item.path;
+      if (key !== state.lastContextKey) {
+        state.lastContextKey = key;
+        state.customFocus = null;
+      }
+    }
+
     function cropUrl(item, size = 480) {
-      return `/api/crop?path=${encodeURIComponent(item.path)}&x=${item.focus_x}&y=${item.focus_y}&size=${size}`;
+      const f = activeFocus(item);
+      return `/api/crop?path=${encodeURIComponent(item.path)}&x=${f.x.toFixed(4)}&y=${f.y.toFixed(4)}&size=${size}`;
     }
 
     function renderSidebar() {
@@ -567,6 +609,9 @@
 
     function renderFocusMarker(item) {
       if (state.cropMode || !state.showFocusMarker) return "";
+      if (state.customFocus) {
+        return `<div class="focus-marker point custom" style="left:${state.customFocus.x * 100}%;top:${state.customFocus.y * 100}%" title="Manueller Fokus-Punkt"></div>`;
+      }
       if (item.face_box && item.face_box.length === 4) {
         const [fx, fy, fw, fh] = item.face_box;
         return `<div class="focus-marker face" style="left:${fx * 100}%;top:${fy * 100}%;width:${fw * 100}%;height:${fh * 100}%" title="Erkanntes Gesicht"></div>`;
@@ -574,7 +619,69 @@
       return `<div class="focus-marker point" style="left:${item.focus_x * 100}%;top:${item.focus_y * 100}%" title="Gemessenes Schärfezentrum"></div>`;
     }
 
+    function wireImageInteraction(imgEl, getImagesToPan, refItem, enterCropOnClick) {
+      if (!state.cropMode) {
+        imgEl.classList.add("pickable");
+        imgEl.onclick = (e) => {
+          const rect = imgEl.getBoundingClientRect();
+          if (!rect.width || !rect.height) return;
+          const nx = clamp01((e.clientX - rect.left) / rect.width);
+          const ny = clamp01((e.clientY - rect.top) / rect.height);
+          state.customFocus = { x: nx, y: ny };
+          if (enterCropOnClick) state.cropMode = true;
+          renderStage();
+        };
+        return;
+      }
+
+      imgEl.classList.add("zoomed");
+      imgEl.draggable = false;
+      imgEl.onmousedown = (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        const startX = e.clientX;
+        const startY = e.clientY;
+        let dx = 0;
+        let dy = 0;
+        const targets = getImagesToPan();
+
+        const onMove = (ev) => {
+          dx = ev.clientX - startX;
+          dy = ev.clientY - startY;
+          for (const t of targets) {
+            t.style.transform = `translate(${dx}px, ${dy}px)`;
+          }
+        };
+
+        const onUp = () => {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+          for (const t of targets) {
+            t.style.transform = "";
+          }
+          if (Math.hypot(dx, dy) <= 5) {
+            state.cropMode = false;
+            renderStage();
+            return;
+          }
+          const rect = imgEl.getBoundingClientRect();
+          const curF = activeFocus(refItem);
+          const scaleX = rect.width ? (dx / rect.width) * 0.45 : 0;
+          const scaleY = rect.height ? (dy / rect.height) * 0.45 : 0;
+          state.customFocus = {
+            x: clamp01(curF.x - scaleX),
+            y: clamp01(curF.y - scaleY),
+          };
+          renderStage();
+        };
+
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      };
+    }
+
     function renderStage() {
+      $("resetFocusBtn").disabled = !state.customFocus;
       const stage = $("stage");
       const list = filteredItems();
       if (!list.length) {
@@ -582,22 +689,25 @@
         return;
       }
       const cur = list[state.selectedIndex];
+      resetCustomFocusIfChanged(cur);
+      $("resetFocusBtn").disabled = !state.customFocus;
 
       // In bursts tab (or if item is part of a burst and user wants side-by-side)
       if (state.filter === "bursts" && cur.burst_id) {
         const burstMembers = state.items.filter((i) => i.burst_id === cur.burst_id);
         const gridClass = burstMembers.length === 2 ? "cols-2" : (burstMembers.length === 3 ? "cols-3" : "");
         const thumbSize = burstMembers.length <= 2 ? 1400 : (burstMembers.length === 3 ? 1100 : 800);
-        const cropSize = burstMembers.length <= 2 ? 700 : 480;
+        const cropSize = burstMembers.length <= 2 ? 500 : 420;
         stage.innerHTML = `
           <div class="viewer-header">
             <b>Serie ${cur.burst_id}</b>
             <span class="badge">${burstMembers.length} ähnliche Bilder</span>
-            <span class="stats">Klicke ein Bild für 100%-Zoom oder wähle direkt die beste Aufnahme.</span>
+            <span class="stats">${state.cropMode ? "Im Zoom ziehen zum Verschieben · Klick zum Rauszoomen" : "Auf beliebige Stelle klicken zum 100%-Vergleich"}</span>
           </div>
           <div class="burst-grid ${gridClass}" id="burstGrid"></div>
         `;
         const grid = $("burstGrid");
+        const zoomImgs = [];
         for (const m of burstMembers) {
           const card = document.createElement("div");
           card.className = `burst-card decision-${m.decision}`;
@@ -624,10 +734,9 @@
               <button class="danger" data-act="rej">Rot</button>
             </div>
           `;
-          card.querySelector(".burst-img-wrap").onclick = () => {
-            state.cropMode = !state.cropMode;
-            renderStage();
-          };
+          const imgEl = card.querySelector(".burst-img-wrap img");
+          zoomImgs.push(imgEl);
+          wireImageInteraction(imgEl, () => zoomImgs, m, true);
           card.querySelector('[data-act="best"]').onclick = () => pickBurstBest(m.burst_id, m.path, false);
           card.querySelector('[data-act="best-rej"]').onclick = () => pickBurstBest(m.burst_id, m.path, true);
           card.querySelector('[data-act="rej"]').onclick = () => setDecision(m, "reject");
@@ -636,8 +745,9 @@
         return;
       }
 
-      const mainImgSrc = state.cropMode ? cropUrl(cur, 800) : thumbUrl(cur.path, 1400);
+      const mainImgSrc = state.cropMode ? cropUrl(cur, 650) : thumbUrl(cur.path, 1400);
       const markerHtml = renderFocusMarker(cur);
+      const focusTypeLabel = state.customFocus ? "Manuell" : (cur.face_count ? "Gesicht" : "Schärfezentrum");
       stage.innerHTML = `
         <div class="viewer-header">
           <b>${cur.filename}</b>
@@ -652,13 +762,13 @@
         <div class="single-grid">
           <div class="img-box">
             <div class="img-wrap">
-              <img src="${mainImgSrc}" alt="${cur.filename}" />
+              <img id="singleMainImg" src="${mainImgSrc}" alt="${cur.filename}" />
               ${markerHtml}
             </div>
           </div>
           <div class="crop-panel">
             <div style="font-size:12px;color:var(--muted);display:flex;justify-content:space-between;">
-              <span>100%-Fokus-Crop (${cur.face_count ? 'Gesicht' : 'Schärfezentrum'})</span>
+              <span>100%-Fokus-Crop (${focusTypeLabel})</span>
               <span>${decisionLabel(cur.decision)}</span>
             </div>
             <img src="${cropUrl(cur, 420)}" alt="Focus Crop" />
@@ -672,6 +782,8 @@
           </div>
         </div>
       `;
+      const mainImg = $("singleMainImg");
+      wireImageInteraction(mainImg, () => [mainImg], cur, false);
       stage.querySelectorAll("[data-dec]").forEach((btn) => {
         btn.onclick = () => setDecision(cur, btn.dataset.dec);
       });
@@ -772,6 +884,7 @@
       $("toggleFocusBtn").textContent = `Fokus-Punkt: ${state.showFocusMarker ? "An" : "Aus"}`;
       renderStage();
     };
+    $("resetFocusBtn").onclick = () => { state.customFocus = null; renderStage(); };
     $("toggleCropBtn").onclick = () => { state.cropMode = !state.cropMode; renderStage(); };
 
     document.querySelectorAll(".tab").forEach((tab) => {
@@ -836,6 +949,9 @@
         if (state.selectedIndex < list.length - 1) { state.selectedIndex++; renderAll(); }
       } else if (e.key === "0") {
         setDecision(cur, "ok");
+      } else if (e.key.toLowerCase() === "r") {
+        state.customFocus = null;
+        renderStage();
       }
     });
 
