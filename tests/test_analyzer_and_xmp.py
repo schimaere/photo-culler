@@ -94,6 +94,35 @@ class TestAnalyzerAndXmp(unittest.TestCase):
                 results = list(pool.map(analyze_image, paths))
             self.assertEqual(len(results), 16)
 
+    def test_review_and_folder_done_tracking(self) -> None:
+        import app.main as main_mod
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            orig_cache = main_mod.CACHE_BASE
+            main_mod.CACHE_BASE = tmp / ".cache"
+            try:
+                folder = tmp / "2026-01 Test"
+                folder.mkdir()
+                items = [
+                    {"path": str(folder / "a.arw"), "burst_id": "B001", "decision": "best", "reviewed": False},
+                    {"path": str(folder / "b.arw"), "burst_id": "B001", "decision": "duplicate", "reviewed": False},
+                ]
+                main_mod._save_state_to_cache(folder, items)
+                with main_mod._state_lock:
+                    main_mod._scan_state["folder"] = str(folder)
+                    main_mod._scan_state["items"] = [dict(i) for i in items]
+
+                main_mod.mark_reviewed(main_mod.MarkReviewedRequest(burst_id="B001", reviewed=True))
+                summary = main_mod._summarize_cached_state(folder)
+                self.assertEqual(summary["bursts_total"], 1)
+                self.assertEqual(summary["bursts_done"], 1)
+
+                meta = main_mod.set_folder_done(main_mod.FolderDoneRequest(folder=str(folder), done=True))
+                self.assertTrue(meta["folder_done"])
+            finally:
+                main_mod.CACHE_BASE = orig_cache
+
     def test_xmp_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             raw_path = Path(tmpdir) / "DSC00001.ARW"

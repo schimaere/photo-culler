@@ -416,10 +416,16 @@
     <div class="tab" data-filter="issues">Unscharf / Fehlfokus (<span id="cIssues">0</span>)</div>
     <div class="tab" data-filter="best">Favoriten Grün (<span id="cBest">0</span>)</div>
     <div class="tab" data-filter="reject">Aussortiert Rot (<span id="cReject">0</span>)</div>
+    <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:4px;margin-left:6px;" title="Bereits als erledigt abgehakte Bilder/Serien ausblenden">
+      <input id="onlyOpenChk" type="checkbox" />
+      Nur offene
+    </label>
+    <span class="badge" id="burstProgressBadge" style="display:none;"></span>
     <div class="spacer"></div>
     <button id="toggleFocusBtn" title="Messpunkt / Gesicht im Bild anzeigen">Fokus-Punkt: An</button>
     <button id="resetFocusBtn" title="Auf automatisch erkannten Fokus zurücksetzen (R)" disabled>Auto-Fokus (R)</button>
     <button id="toggleCropBtn" title="Leertaste">100%-Fokus-Crop (Space)</button>
+    <button id="folderDoneBtn" title="Diesen Ordner für deine Übersicht als erledigt abhaken" disabled>Ordner abhaken ✓</button>
     <button class="success" id="exportXmpBtn" disabled>XMP für Capture One schreiben</button>
     <button class="danger" id="moveRejectedBtn" disabled>Rote nach _Aussortiert verschieben</button>
   </div>
@@ -444,6 +450,7 @@
     <span><kbd>Space</kbd> 100%-Fokus-Crop</span>
     <span><kbd>Klick / Ziehen</kbd> Ausschnitt wählen &amp; verschieben</span>
     <span><kbd>R</kbd> Auto-Fokus</span>
+    <span><kbd>E</kbd> Erledigt ✓</span>
     <span class="spacer"></span>
     <span class="stats" id="captureOneHint">In Capture One 20: Ctrl+A → Image → Load Metadata</span>
   </div>
@@ -458,6 +465,9 @@
       selectedIndex: 0,
       cropMode: false,
       showFocusMarker: true,
+      onlyOpen: false,
+      folderDone: false,
+      xmpExported: false,
       customFocus: null,
       lastContextKey: "",
       pollTimer: null,
@@ -474,11 +484,22 @@
     }
 
     async function loadFolders() {
+      const prevVal = $("folderInput").value || state.folder;
       const res = await fetch("/api/folders");
       const data = await res.json();
       const sel = $("folderSelect");
+      sel.innerHTML = `<option value="">Offenen Ordner wählen…</option>`;
       const openOnly = data.folders.filter((f) => f.is_open);
       const rest = data.folders.filter((f) => !f.is_open);
+      const formatLabel = (f) => {
+        const prefix = f.folder_done ? "✓ " : (f.xmp_exported ? "✓ " : "");
+        const details = [];
+        if (f.xmp_exported) details.push("XMP ✓");
+        else if (f.folder_done) details.push("Erledigt");
+        if (f.bursts_total > 0) details.push(`${f.bursts_done}/${f.bursts_total} Serien`);
+        else if (f.scanned_count > 0) details.push(`${f.scanned_count} Bilder`);
+        return `${prefix}${f.year} / ${f.name}${details.length ? ` (${details.join(" · ")})` : ""}`;
+      };
       const addGroup = (label, list) => {
         if (!list.length) return;
         const grp = document.createElement("optgroup");
@@ -486,13 +507,14 @@
         for (const f of list) {
           const opt = document.createElement("option");
           opt.value = f.path;
-          opt.textContent = `${f.year} / ${f.name}`;
+          opt.textContent = formatLabel(f);
           grp.appendChild(opt);
         }
         sel.appendChild(grp);
       };
       addGroup(`Offene Projekte (${openOnly.length})`, openOnly);
       addGroup(`Weitere Projekte (${rest.length})`, rest);
+      if (prevVal) sel.value = prevVal;
     }
 
     $("folderSelect").addEventListener("change", (e) => {
@@ -500,22 +522,45 @@
     });
 
     function filteredItems() {
-      const items = state.items;
-      if (state.filter === "bursts") return items.filter((i) => i.burst_size >= 2);
-      if (state.filter === "issues") return items.filter((i) => i.blurry || i.misfocus);
-      if (state.filter === "best") return items.filter((i) => i.decision === "best");
-      if (state.filter === "reject") return items.filter((i) => i.decision === "reject");
+      let items = state.items;
+      if (state.filter === "bursts") items = items.filter((i) => i.burst_size >= 2);
+      else if (state.filter === "issues") items = items.filter((i) => i.blurry || i.misfocus);
+      else if (state.filter === "best") items = items.filter((i) => i.decision === "best");
+      else if (state.filter === "reject") items = items.filter((i) => i.decision === "reject");
+      if (state.onlyOpen) items = items.filter((i) => !i.reviewed);
       return items;
     }
 
     function updateCounts() {
-      $("cAll").textContent = state.items.length;
-      $("cBursts").textContent = state.items.filter((i) => i.burst_size >= 2).length;
-      $("cIssues").textContent = state.items.filter((i) => i.blurry || i.misfocus).length;
-      $("cBest").textContent = state.items.filter((i) => i.decision === "best").length;
-      $("cReject").textContent = state.items.filter((i) => i.decision === "reject").length;
+      const base = state.onlyOpen ? state.items.filter((i) => !i.reviewed) : state.items;
+      $("cAll").textContent = base.length;
+      $("cBursts").textContent = base.filter((i) => i.burst_size >= 2).length;
+      $("cIssues").textContent = base.filter((i) => i.blurry || i.misfocus).length;
+      $("cBest").textContent = base.filter((i) => i.decision === "best").length;
+      $("cReject").textContent = base.filter((i) => i.decision === "reject").length;
+
+      const bursts = new Map();
+      for (const it of state.items) {
+        if (it.burst_id) {
+          bursts.set(it.burst_id, (bursts.get(it.burst_id) ?? true) && !!it.reviewed);
+        }
+      }
+      const bBadge = $("burstProgressBadge");
+      if (bursts.size > 0) {
+        const bDone = Array.from(bursts.values()).filter(Boolean).length;
+        bBadge.style.display = "inline-block";
+        bBadge.textContent = `Serien erledigt: ${bDone} / ${bursts.size}`;
+        bBadge.className = bDone === bursts.size ? "badge green" : "badge";
+      } else {
+        bBadge.style.display = "none";
+      }
+
       $("exportXmpBtn").disabled = state.items.length === 0;
       $("moveRejectedBtn").disabled = state.items.filter((i) => i.decision === "reject").length === 0;
+      const fdBtn = $("folderDoneBtn");
+      fdBtn.disabled = !state.folder;
+      fdBtn.className = state.folderDone ? "success" : "";
+      fdBtn.textContent = state.folderDone ? "Ordner erledigt ✓" : "Ordner abhaken ✓";
     }
 
     function thumbUrl(path, size = 400) {
@@ -567,7 +612,7 @@
         else if (item.blurry) tags.push("Unscharf");
 
         meta.innerHTML = `
-          <div class="list-name">${item.filename}</div>
+          <div class="list-name">${item.reviewed ? '<span style="color:var(--green);margin-right:4px;">✓</span>' : ''}${item.filename}</div>
           <div class="list-sub">
             <span class="dot ${item.decision}"></span>
             <span>${tags.join(" · ")}</span>
@@ -585,6 +630,7 @@
 
     async function setDecision(item, decision) {
       item.decision = decision;
+      item.reviewed = true;
       renderAll();
       await fetch("/api/decision", {
         method: "POST",
@@ -596,6 +642,7 @@
     async function pickBurstBest(burstId, bestPath, rejectOthers) {
       for (const it of state.items) {
         if (it.burst_id === burstId) {
+          it.reviewed = true;
           it.decision = it.path === bestPath ? "best" : (rejectOthers ? "reject" : "duplicate");
         }
       }
@@ -605,6 +652,40 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ burst_id: burstId, best_path: bestPath, reject_others: rejectOthers }),
       });
+    }
+
+    async function toggleReviewed(item, advance = false) {
+      const isBurst = state.filter === "bursts" && item.burst_id;
+      const newVal = advance ? true : !item.reviewed;
+      if (isBurst) {
+        const bid = item.burst_id;
+        for (const it of state.items) {
+          if (it.burst_id === bid) it.reviewed = newVal;
+        }
+        if (advance && !state.onlyOpen) {
+          const list = filteredItems();
+          const nextIdx = list.findIndex((x, idx) => idx > state.selectedIndex && x.burst_id !== bid);
+          if (nextIdx >= 0) state.selectedIndex = nextIdx;
+        }
+        renderAll();
+        await fetch("/api/mark-reviewed", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ burst_id: bid, reviewed: newVal }),
+        });
+      } else {
+        item.reviewed = newVal;
+        if (advance && !state.onlyOpen) {
+          const list = filteredItems();
+          if (state.selectedIndex < list.length - 1) state.selectedIndex++;
+        }
+        renderAll();
+        await fetch("/api/mark-reviewed", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: item.path, reviewed: newVal }),
+        });
+      }
     }
 
     function renderFocusMarker(item) {
@@ -698,14 +779,17 @@
         const gridClass = burstMembers.length === 2 ? "cols-2" : (burstMembers.length === 3 ? "cols-3" : "");
         const thumbSize = burstMembers.length <= 2 ? 1400 : (burstMembers.length === 3 ? 1100 : 800);
         const cropSize = burstMembers.length <= 2 ? 500 : 420;
+        const allReviewed = burstMembers.every((m) => !!m.reviewed);
         stage.innerHTML = `
           <div class="viewer-header">
             <b>Serie ${cur.burst_id}</b>
             <span class="badge">${burstMembers.length} ähnliche Bilder</span>
+            <button class="${allReviewed ? 'success' : ''}" id="burstDoneBtn">${allReviewed ? 'Erledigt ✓' : 'Als erledigt abhaken (E)'}</button>
             <span class="stats">${state.cropMode ? "Im Zoom ziehen zum Verschieben · Klick zum Rauszoomen" : "Auf beliebige Stelle klicken zum 100%-Vergleich"}</span>
           </div>
           <div class="burst-grid ${gridClass}" id="burstGrid"></div>
         `;
+        $("burstDoneBtn").onclick = () => toggleReviewed(cur, false);
         const grid = $("burstGrid");
         const zoomImgs = [];
         for (const m of burstMembers) {
@@ -857,8 +941,11 @@
         $("scanBtn").disabled = false;
         $("rescanBtn").disabled = false;
         state.items = data.items;
+        state.folderDone = !!data.folder_done;
+        state.xmpExported = !!data.xmp_exported;
         state.selectedIndex = 0;
         renderAll();
+        loadFolders();
         showToast(`Scan fertig: ${data.items.length} Bilder analysiert.`);
       } else if (data.status === "error") {
         clearInterval(state.pollTimer);
@@ -873,12 +960,34 @@
       const res = await fetch("/api/scan-status");
       const data = await res.json();
       state.items = data.items || [];
+      state.folderDone = !!data.folder_done;
+      state.xmpExported = !!data.xmp_exported;
       state.selectedIndex = 0;
       renderAll();
+      loadFolders();
     }
 
     $("scanBtn").onclick = () => startScan(false);
     $("rescanBtn").onclick = () => startScan(true);
+    $("onlyOpenChk").onchange = (e) => {
+      state.onlyOpen = e.target.checked;
+      state.selectedIndex = 0;
+      renderAll();
+    };
+    $("folderDoneBtn").onclick = async () => {
+      if (!state.folder) return;
+      const next = !state.folderDone;
+      const res = await fetch("/api/folder-done", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ folder: state.folder, done: next }),
+      });
+      const data = await res.json();
+      state.folderDone = !!data.folder_done;
+      updateCounts();
+      loadFolders();
+      showToast(state.folderDone ? "Ordner als erledigt markiert ✓" : "Ordner-Markierung entfernt.");
+    };
     $("toggleFocusBtn").onclick = () => {
       state.showFocusMarker = !state.showFocusMarker;
       $("toggleFocusBtn").textContent = `Fokus-Punkt: ${state.showFocusMarker ? "An" : "Aus"}`;
@@ -904,6 +1013,8 @@
         body: JSON.stringify({ folder: state.folder }),
       });
       const data = await res.json();
+      state.xmpExported = true;
+      loadFolders();
       showToast(`${data.written} XMP-Dateien geschrieben. In Capture One: Ctrl+A → Image → Load Metadata`);
     };
 
@@ -952,6 +1063,8 @@
       } else if (e.key.toLowerCase() === "r") {
         state.customFocus = null;
         renderStage();
+      } else if (e.key.toLowerCase() === "e") {
+        toggleReviewed(cur, true);
       }
     });
 
@@ -973,6 +1086,8 @@
           state.pollTimer = setInterval(pollScan, 350);
         } else if (data.status === "done" && data.items && data.items.length) {
           state.items = data.items;
+          state.folderDone = !!data.folder_done;
+          state.xmpExported = !!data.xmp_exported;
           state.selectedIndex = 0;
           renderAll();
         } else if (data.status === "error" && data.error) {

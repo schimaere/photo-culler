@@ -315,6 +315,7 @@ def group_and_suggest(
                     "is_burst_best": (m.path == best_path),
                     "suggestion": suggestion,
                     "decision": suggestion,
+                    "reviewed": False,
                 }
             )
 

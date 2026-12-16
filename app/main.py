@@ -60,6 +60,17 @@ class BurstBestRequest(BaseModel):
     reject_others: bool = False
 
 
+class MarkReviewedRequest(BaseModel):
+    path: Optional[str] = None
+    burst_id: Optional[str] = None
+    reviewed: bool = True
+
+
+class FolderDoneRequest(BaseModel):
+    folder: str
+    done: bool = True
+
+
 class ExportRequest(BaseModel):
     folder: str
 
@@ -67,6 +78,53 @@ class ExportRequest(BaseModel):
 @app.get("/", response_class=HTMLResponse)
 def index() -> FileResponse:
     return FileResponse(APP_ROOT / "static" / "index.html")
+
+
+def _load_folder_meta(folder: Path) -> dict[str, Any]:
+    cache_dir = get_preview_cache_dir(CACHE_BASE, folder)
+    meta_file = cache_dir / "meta.json"
+    if meta_file.is_file():
+        try:
+            data = json.loads(meta_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {"folder_done": bool(data.get("folder_done")), "xmp_exported": bool(data.get("xmp_exported"))}
+        except Exception:
+            pass
+    return {"folder_done": False, "xmp_exported": False}
+
+
+def _save_folder_meta(folder: Path, updates: dict[str, Any]) -> dict[str, Any]:
+    meta = _load_folder_meta(folder)
+    meta.update(updates)
+    cache_dir = get_preview_cache_dir(CACHE_BASE, folder)
+    meta_file = cache_dir / "meta.json"
+    tmp = meta_file.with_suffix(".tmp")
+    tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, meta_file)
+    return meta
+
+
+def _summarize_cached_state(folder: Path) -> dict[str, int]:
+    cache_dir = get_preview_cache_dir(CACHE_BASE, folder)
+    state_file = cache_dir / "state.json"
+    if not state_file.is_file():
+        return {"scanned_count": 0, "bursts_total": 0, "bursts_done": 0}
+    try:
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+        if not isinstance(data, list):
+            return {"scanned_count": 0, "bursts_total": 0, "bursts_done": 0}
+        bursts: dict[str, bool] = {}
+        for it in data:
+            bid = it.get("burst_id")
+            if bid:
+                bursts[bid] = bursts.get(bid, True) and bool(it.get("reviewed", False))
+        return {
+            "scanned_count": len(data),
+            "bursts_total": len(bursts),
+            "bursts_done": sum(1 for v in bursts.values() if v),
+        }
+    except Exception:
+        return {"scanned_count": 0, "bursts_total": 0, "bursts_done": 0}
 
 
 @app.get("/api/folders")
@@ -86,12 +144,17 @@ def list_folders() -> dict[str, Any]:
                 continue
             bear = proj_dir / "Bearbeitet"
             is_open = bear.is_dir() and not any(bear.iterdir())
+            meta = _load_folder_meta(proj_dir)
+            summary = _summarize_cached_state(proj_dir)
             results.append(
                 {
                     "path": str(proj_dir),
                     "year": year_dir.name,
                     "name": proj_dir.name,
                     "is_open": is_open,
+                    "folder_done": meta["folder_done"],
+                    "xmp_exported": meta["xmp_exported"],
+                    **summary,
                 }
             )
     return {"root": str(DEFAULT_PICTURES_ROOT), "folders": results}
@@ -223,13 +286,17 @@ def start_scan(req: ScanRequest) -> dict[str, Any]:
 @app.get("/api/scan-status")
 def get_scan_status() -> dict[str, Any]:
     with _state_lock:
+        folder_str = _scan_state["folder"]
+        meta = _load_folder_meta(Path(folder_str)) if folder_str else {"folder_done": False, "xmp_exported": False}
         return {
             "status": _scan_state["status"],
-            "folder": _scan_state["folder"],
+            "folder": folder_str,
             "total": _scan_state["total"],
             "done": _scan_state["done"],
             "current_file": _scan_state["current_file"],
             "error": _scan_state["error"],
+            "folder_done": meta["folder_done"],
+            "xmp_exported": meta["xmp_exported"],
             "items": _scan_state["items"] if _scan_state["status"] == "done" else [],
         }
 
@@ -245,6 +312,7 @@ def update_decision(req: DecisionRequest) -> dict[str, Any]:
         for item in _scan_state["items"]:
             if item["path"] == req.path:
                 item["decision"] = req.decision
+                item["reviewed"] = True
                 updated = True
                 break
         if not updated:
@@ -264,6 +332,7 @@ def set_burst_best(req: BurstBestRequest) -> dict[str, Any]:
         for item in _scan_state["items"]:
             if item.get("burst_id") == req.burst_id:
                 found = True
+                item["reviewed"] = True
                 if item["path"] == req.best_path:
                     item["decision"] = "best"
                 elif req.reject_others:
@@ -277,6 +346,36 @@ def set_burst_best(req: BurstBestRequest) -> dict[str, Any]:
     if folder:
         _save_state_to_cache(folder, items_copy)
     return {"ok": True}
+
+
+@app.post("/api/mark-reviewed")
+def mark_reviewed(req: MarkReviewedRequest) -> dict[str, Any]:
+    with _state_lock:
+        folder = Path(_scan_state["folder"]) if _scan_state["folder"] else None
+        found = False
+        for item in _scan_state["items"]:
+            if req.burst_id and item.get("burst_id") == req.burst_id:
+                item["reviewed"] = req.reviewed
+                found = True
+            elif req.path and item["path"] == req.path:
+                item["reviewed"] = req.reviewed
+                found = True
+        if not found:
+            raise HTTPException(status_code=404, detail="Eintrag nicht gefunden")
+        items_copy = list(_scan_state["items"])
+
+    if folder:
+        _save_state_to_cache(folder, items_copy)
+    return {"ok": True}
+
+
+@app.post("/api/folder-done")
+def set_folder_done(req: FolderDoneRequest) -> dict[str, Any]:
+    folder = Path(req.folder)
+    if not folder.is_dir():
+        raise HTTPException(status_code=400, detail="Ordner nicht gefunden")
+    meta = _save_folder_meta(folder, {"folder_done": req.done})
+    return {"ok": True, **meta}
 
 
 @app.post("/api/export-xmp")
@@ -293,6 +392,7 @@ def export_xmp(req: ExportRequest) -> dict[str, Any]:
             res = write_xmp_decision(p, item["decision"])
             if res is not None:
                 written += 1
+    _save_folder_meta(Path(req.folder), {"xmp_exported": True})
     return {"ok": True, "written": written}
 
 
