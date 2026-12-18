@@ -194,6 +194,13 @@ def _summarize_cached_state(folder: Path) -> dict[str, int]:
         return {"scanned_count": 0, "bursts_total": 0, "bursts_done": 0}
 
 
+def _project_sort_key(proj_dir: Path, fallback_year: int = 0) -> tuple[int, int, str]:
+    name = proj_dir.name
+    if len(name) >= 7 and name[:4].isdigit() and name[4] == "-" and name[5:7].isdigit():
+        return (-int(name[:4]), -int(name[5:7]), name.lower())
+    return (-fallback_year, 0, name.lower())
+
+
 @app.get("/api/folders")
 def list_folders() -> dict[str, Any]:
     """List candidate project folders under the configured pictures root."""
@@ -202,11 +209,15 @@ def list_folders() -> dict[str, Any]:
     if not pics_root.is_dir():
         return {"root": str(pics_root), "folders": results}
 
-    for entry in sorted(pics_root.iterdir(), reverse=True):
+    for entry in sorted(pics_root.iterdir(), key=lambda p: p.name.lower(), reverse=True):
         if not entry.is_dir() or entry.name.startswith("."):
             continue
         if entry.name.isdigit() and int(entry.name) >= 2020:
-            for proj_dir in sorted(entry.iterdir()):
+            year_int = int(entry.name)
+            for proj_dir in sorted(
+                entry.iterdir(),
+                key=lambda p: _project_sort_key(p, fallback_year=year_int),
+            ):
                 if not proj_dir.is_dir() or proj_dir.name.startswith("."):
                     continue
                 bear = proj_dir / "Bearbeitet"

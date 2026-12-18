@@ -278,6 +278,45 @@ class TestAnalyzerAndXmp(unittest.TestCase):
         self.assertEqual(_format_aperture(FakeTag(Ratio(4, 1))), "f/4")
         self.assertEqual(_extract_iso({"EXIF ISOSpeedRatings": FakeTag(800)}), 800)
 
+    def test_list_folders_newest_year_and_month_first(self) -> None:
+        import os
+        import app.main as main_mod
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            orig_env = os.environ.get("PHOTO_CULLER_ROOT")
+            orig_cache = main_mod.CACHE_BASE
+            os.environ["PHOTO_CULLER_ROOT"] = str(tmp)
+            main_mod.CACHE_BASE = tmp / ".cache"
+            try:
+                for sub in [
+                    "2025/2025-11 Herbst",
+                    "2026/2026-01 Schweden",
+                    "2026/2026-10 Klettern",
+                    "2026/2026-08 Bleau",
+                    "2026/2026-08 JuLei",
+                ]:
+                    (tmp / sub / "Bearbeitet").mkdir(parents=True)
+
+                res = main_mod.list_folders()
+                names = [f["name"] for f in res["folders"]]
+                self.assertEqual(
+                    names,
+                    [
+                        "2026-10 Klettern",
+                        "2026-08 Bleau",
+                        "2026-08 JuLei",
+                        "2026-01 Schweden",
+                        "2025-11 Herbst",
+                    ],
+                )
+            finally:
+                main_mod.CACHE_BASE = orig_cache
+                if orig_env is None:
+                    os.environ.pop("PHOTO_CULLER_ROOT", None)
+                else:
+                    os.environ["PHOTO_CULLER_ROOT"] = orig_env
+
 
 if __name__ == "__main__":
     unittest.main()
