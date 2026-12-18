@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Optional
 
+import cv2
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, Response
@@ -19,7 +20,13 @@ from PIL import Image
 from pydantic import BaseModel
 
 from app.analyzer import analyze_image, group_and_suggest
-from app.preview import SUPPORTED_EXTS, get_preview_cache_dir, load_oriented_preview
+from app.preview import (
+    SUPPORTED_EXTS,
+    get_preview_cache_dir,
+    load_full_raw_image,
+    load_oriented_preview,
+)
+from app.vision import ensure_models
 from app.xmp import read_xmp_decision, sidecar_path_for, write_xmp_decision
 
 APP_ROOT = Path(__file__).resolve().parent
@@ -202,9 +209,12 @@ def _run_scan_worker(req: ScanRequest) -> None:
                 _scan_state["items"] = []
             return
 
+        ensure_models()
+        cv2.setNumThreads(2)
         cache_dir = get_preview_cache_dir(CACHE_BASE, folder)
         metrics_list = []
-        workers = min(8, os.cpu_count() or 4)
+        cpu_total = os.cpu_count() or 4
+        workers = max(2, min(14, cpu_total - 2 if cpu_total > 4 else cpu_total))
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {
                 pool.submit(analyze_image, p, cache_dir, req.blur_threshold): p
@@ -451,15 +461,19 @@ def get_focus_crop(
     path: str = Query(...),
     x: float = Query(0.5, ge=0.0, le=1.0),
     y: float = Query(0.5, ge=0.0, le=1.0),
-    size: int = Query(480, ge=150, le=900),
+    size: int = Query(480, ge=150, le=1200),
+    raw: bool = Query(False),
 ) -> Response:
     """Return a 1:1 pixel crop centered on the normalized focus coordinate."""
     img_path = Path(path)
     if not img_path.is_file():
         raise HTTPException(status_code=404, detail="Bild nicht gefunden")
 
-    cache_dir = get_preview_cache_dir(CACHE_BASE, img_path.parent)
-    img = load_oriented_preview(img_path, cache_dir=cache_dir)
+    if raw:
+        img = load_full_raw_image(img_path)
+    else:
+        cache_dir = get_preview_cache_dir(CACHE_BASE, img_path.parent)
+        img = load_oriented_preview(img_path, cache_dir=cache_dir)
     w, h = img.size
     half = size // 2
     cx = int(round(x * w))

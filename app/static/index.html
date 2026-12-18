@@ -465,6 +465,7 @@
     <div class="spacer"></div>
     <button id="toggleFocusBtn" title="Messpunkt / Gesicht im Bild anzeigen">Fokus-Punkt: An</button>
     <button id="resetFocusBtn" title="Auf automatisch erkannten Fokus zurücksetzen (R)" disabled>Auto-Fokus (R)</button>
+    <button id="toggleRawZoomBtn" title="Beim Zoomen echte 24-MP-RAW-Daten statt Kamera-Preview laden (Q)">RAW-Zoom (24 MP): Aus</button>
     <button id="toggleCropBtn" title="Leertaste">100%-Fokus-Crop (Space)</button>
     <button id="folderDoneBtn" title="Diesen Ordner für deine Übersicht als erledigt abhaken" disabled>Ordner abhaken ✓</button>
     <button class="success" id="exportXmpBtn" disabled>XMP für Capture One schreiben</button>
@@ -489,6 +490,7 @@
     <span><kbd>1</kbd> Rot (Aussortieren)</span>
     <span><kbd>0</kbd> Neutral</span>
     <span><kbd>Space</kbd> 100%-Fokus-Crop</span>
+    <span><kbd>Q</kbd> RAW-Zoom (24 MP)</span>
     <span><kbd>Klick / Ziehen</kbd> Ausschnitt wählen &amp; verschieben</span>
     <span><kbd>R</kbd> Auto-Fokus</span>
     <span><kbd>E</kbd> Erledigt ✓</span>
@@ -505,6 +507,7 @@
       filter: "all",
       selectedIndex: 0,
       cropMode: false,
+      rawZoom: false,
       showFocusMarker: true,
       onlyOpen: false,
       folderDone: false,
@@ -626,7 +629,8 @@
 
     function cropUrl(item, size = 480) {
       const f = activeFocus(item);
-      return `/api/crop?path=${encodeURIComponent(item.path)}&x=${f.x.toFixed(4)}&y=${f.y.toFixed(4)}&size=${size}`;
+      const reqSize = state.rawZoom ? Math.min(1200, Math.round(size * 1.6)) : size;
+      return `/api/crop?path=${encodeURIComponent(item.path)}&x=${f.x.toFixed(4)}&y=${f.y.toFixed(4)}&size=${reqSize}&raw=${state.rawZoom ? 1 : 0}`;
     }
 
     function renderSidebarItem(item, idx) {
@@ -837,8 +841,9 @@
           }
           const rect = imgEl.getBoundingClientRect();
           const curF = activeFocus(refItem);
-          const scaleX = rect.width ? (dx / rect.width) * 0.45 : 0;
-          const scaleY = rect.height ? (dy / rect.height) * 0.45 : 0;
+          const panFactor = state.rawZoom ? 0.14 : 0.45;
+          const scaleX = rect.width ? (dx / rect.width) * panFactor : 0;
+          const scaleY = rect.height ? (dy / rect.height) * panFactor : 0;
           state.customFocus = {
             x: clamp01(curF.x - scaleX),
             y: clamp01(curF.y - scaleY),
@@ -1083,6 +1088,15 @@
       $("toggleFocusBtn").textContent = `Fokus-Punkt: ${state.showFocusMarker ? "An" : "Aus"}`;
       renderStage();
     };
+    function toggleRawZoom() {
+      state.rawZoom = !state.rawZoom;
+      const btn = $("toggleRawZoomBtn");
+      btn.textContent = `RAW-Zoom (24 MP): ${state.rawZoom ? "An" : "Aus"}`;
+      btn.className = state.rawZoom ? "primary" : "";
+      if (state.rawZoom && state.filter === "bursts") state.cropMode = true;
+      renderStage();
+    }
+    $("toggleRawZoomBtn").onclick = toggleRawZoom;
     $("resetFocusBtn").onclick = () => { state.customFocus = null; renderStage(); };
     $("toggleCropBtn").onclick = () => { state.cropMode = !state.cropMode; renderStage(); };
 
@@ -1170,6 +1184,8 @@
         renderStage();
       } else if (e.key.toLowerCase() === "e") {
         toggleReviewed(cur, true);
+      } else if (e.key.toLowerCase() === "q") {
+        toggleRawZoom();
       }
     });
 

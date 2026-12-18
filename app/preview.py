@@ -1,10 +1,12 @@
-"""Fast preview extraction and EXIF timestamp reading for RAW (ARW) and JPEG files."""
+"""Fast preview extraction, Sony AF reading, and on-demand full 24MP RAW decoding."""
 
 from __future__ import annotations
 
 import hashlib
 import io
 import os
+import threading
+from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -16,6 +18,10 @@ from PIL import Image, ImageOps
 SUPPORTED_RAW_EXTS = {".arw", ".cr2", ".cr3", ".nef", ".dng", ".orf", ".raf", ".rw2"}
 SUPPORTED_IMG_EXTS = {".jpg", ".jpeg", ".png"}
 SUPPORTED_EXTS = SUPPORTED_RAW_EXTS | SUPPORTED_IMG_EXTS
+
+_full_raw_lock = threading.Lock()
+_full_raw_cache: OrderedDict[tuple[str, int, int], Image.Image] = OrderedDict()
+_FULL_RAW_CACHE_MAX = 10
 
 
 def get_preview_cache_dir(base_cache: Path, folder: Path) -> Path:
@@ -44,10 +50,13 @@ def _orient_point(sx: float, sy: float, orient_val: int) -> tuple[float, float]:
     return (sx, sy)
 
 
-def read_exif_info(path: Path) -> tuple[float, Optional[tuple[float, float]]]:
-    """Read EXIF capture timestamp and optional Sony AF focus point in one pass."""
+def read_exif_and_preview_loc(
+    path: Path,
+) -> tuple[float, Optional[tuple[float, float]], Optional[tuple[int, int]]]:
+    """Read EXIF timestamp, Sony AF point, and embedded JPEG offset/length in one pass."""
     timestamp: Optional[float] = None
     af_point: Optional[tuple[float, float]] = None
+    jpeg_loc: Optional[tuple[int, int]] = None
     try:
         with path.open("rb") as fh:
             tags = exifread.process_file(fh, details=True)
@@ -72,21 +81,38 @@ def read_exif_info(path: Path) -> tuple[float, Optional[tuple[float, float]]]:
                     orient_val = int(orient_tag.values[0])
                 ox, oy = _orient_point(fx / fw, fy / fh_raw, orient_val)
                 af_point = (round(max(0.0, min(1.0, ox)), 4), round(max(0.0, min(1.0, oy)), 4))
+
+        off_tag = tags.get("Image JPEGInterchangeFormat")
+        len_tag = tags.get("Image JPEGInterchangeFormatLength")
+        if off_tag and len_tag and getattr(off_tag, "values", None) and getattr(len_tag, "values", None):
+            off_val = int(off_tag.values[0])
+            len_val = int(len_tag.values[0])
+            if off_val > 0 and len_val > 10_000:
+                jpeg_loc = (off_val, len_val)
     except Exception:
         pass
     if timestamp is None:
         timestamp = path.stat().st_mtime
-    return timestamp, af_point
+    return timestamp, af_point, jpeg_loc
+
+
+def read_exif_info(path: Path) -> tuple[float, Optional[tuple[float, float]]]:
+    """Read EXIF capture timestamp and optional Sony AF focus point."""
+    ts, af, _ = read_exif_and_preview_loc(path)
+    return ts, af
 
 
 def read_capture_timestamp(path: Path) -> float:
     """Read EXIF DateTimeOriginal (+ SubSec) quickly, falling back to file mtime."""
-    ts, _ = read_exif_info(path)
+    ts, _, _ = read_exif_and_preview_loc(path)
     return ts
 
 
-def extract_preview_bytes(path: Path) -> bytes:
-    """Extract embedded JPEG preview from RAW files or read JPEG directly."""
+def extract_preview_bytes(
+    path: Path,
+    jpeg_loc: Optional[tuple[int, int]] = None,
+) -> bytes:
+    """Extract embedded JPEG preview fast via TIFF offset, falling back to rawpy."""
     ext = path.suffix.lower()
     if ext in SUPPORTED_IMG_EXTS:
         if ext == ".png":
@@ -95,6 +121,20 @@ def extract_preview_bytes(path: Path) -> bytes:
                 img.convert("RGB").save(buf, format="JPEG", quality=92)
                 return buf.getvalue()
         return path.read_bytes()
+
+    if jpeg_loc is None:
+        _, _, jpeg_loc = read_exif_and_preview_loc(path)
+
+    if jpeg_loc is not None:
+        off, length = jpeg_loc
+        try:
+            with path.open("rb") as fh:
+                fh.seek(off)
+                data = fh.read(length)
+            if len(data) == length and data[:2] == b"\xff\xd8":
+                return data
+        except Exception:
+            pass
 
     with path.open("rb") as fh:
         with rawpy.imread(fh) as raw:
@@ -116,7 +156,11 @@ def extract_preview_bytes(path: Path) -> bytes:
             return buf.getvalue()
 
 
-def load_oriented_preview(path: Path, cache_dir: Optional[Path] = None) -> Image.Image:
+def load_oriented_preview(
+    path: Path,
+    cache_dir: Optional[Path] = None,
+    jpeg_loc: Optional[tuple[int, int]] = None,
+) -> Image.Image:
     """Load preview image with EXIF orientation applied, caching extracted JPEG on disk."""
     cached_jpeg: Optional[Path] = None
     if cache_dir is not None:
@@ -127,7 +171,7 @@ def load_oriented_preview(path: Path, cache_dir: Optional[Path] = None) -> Image
             with Image.open(cached_jpeg) as im:
                 return im.convert("RGB")
 
-    raw_bytes = extract_preview_bytes(path)
+    raw_bytes = extract_preview_bytes(path, jpeg_loc=jpeg_loc)
     with Image.open(io.BytesIO(raw_bytes)) as im:
         oriented = ImageOps.exif_transpose(im).convert("RGB")
 
@@ -137,3 +181,30 @@ def load_oriented_preview(path: Path, cache_dir: Optional[Path] = None) -> Image
         os.replace(tmp, cached_jpeg)
 
     return oriented
+
+
+def load_full_raw_image(path: Path) -> Image.Image:
+    """Decode full-resolution RAW (e.g. 24MP) on demand with a small LRU RAM cache."""
+    ext = path.suffix.lower()
+    if ext in SUPPORTED_IMG_EXTS:
+        with Image.open(path) as im:
+            return ImageOps.exif_transpose(im).convert("RGB")
+
+    stat = path.stat()
+    key = (str(path), stat.st_size, int(stat.st_mtime))
+    with _full_raw_lock:
+        cached = _full_raw_cache.get(key)
+        if cached is not None:
+            _full_raw_cache.move_to_end(key)
+            return cached
+
+    with path.open("rb") as fh:
+        with rawpy.imread(fh) as raw:
+            rgb = raw.postprocess(half_size=False, use_camera_wb=True, no_auto_bright=False)
+    img = Image.fromarray(rgb)
+
+    with _full_raw_lock:
+        _full_raw_cache[key] = img
+        while len(_full_raw_cache) > _FULL_RAW_CACHE_MAX:
+            _full_raw_cache.popitem(last=False)
+    return img
