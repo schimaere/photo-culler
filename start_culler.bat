@@ -1,7 +1,7 @@
 @echo off
 cd /d "%~dp0"
 if not exist ".venv\Scripts\python.exe" (
-    echo Photo Culler wird beim ersten Start automatisch eingerichtet...
+    echo First-time launch detected. Running setup...
     call "%~dp0setup_windows.bat"
     exit /b %errorlevel%
 )

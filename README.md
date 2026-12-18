@@ -1,49 +1,61 @@
 # Photo Culler
 
-Schnelles, lokales Tool zum Importieren und Aussortieren von RAW- und JPEG-Fotos (optimiert für Sony `.ARW`, unterstützt auch `.CR2`, `.CR3`, `.NEF`, `.DNG`, `.ORF`, `.RAF`, `.RW2`, `.JPG`, `.PNG`). Läuft komplett offline auf deinem PC.
+Fast, offline desktop tool for importing and culling RAW and JPEG photos on Windows (optimized for Sony `.ARW`, also supports `.CR2`, `.CR3`, `.NEF`, `.DNG`, `.ORF`, `.RAF`, `.RW2`, `.JPG`, `.PNG`).
 
-## Funktionen
+## Features
 
-- **SD-Karten & Ordner-Import (`+ Import`):** Erkennt angeschlossene SD-Karten automatisch, fasst zusammenliegende Aufnahmetage zu Gruppen zusammen, erkennt bereits importierte Dateien, trennt Videos (`.MP4` etc.) auf Wunsch in einen separaten Video-Ordner und kopiert sicher ohne Löschen der Karte.
-- **Automatische Serien-Erkennung & manuelles Teilen (`✂ Ab hier teilen`):** Gruppiert Serienaufnahmen / Duplikate nach Zeitstempel und Bildähnlichkeit und lässt sich per Klick an jedem Bild in eigene Gruppen aufteilen.
-- **KI-Fokus- & Schärfe-Analyse (inkl. Tier-Erkennung):** Erkennt Personen, Gesichter, Hunde/Tiere und Sony-Kamera-AF-Punkte, misst die Schärfe direkt am Motiv und erkennt Fehlfokus (z. B. scharfer Hintergrund bei unscharfer Person).
-- **100%-Fokus-Crop & echter 24-MP-RAW-Zoom (`Q`):** Sofortiger 100%-Ausschnitt inkl. **Shutter Speed**, **Aperture** und **ISO** unter dem Fokus-Crop; im Zoom frei verschiebbar.
-- **Sichere Markierung & Export:** Schreibt Standard-`.xmp`-Sidecar-Dateien (`Rating` + `Label`) für Capture One / Lightroom / Bridge oder verschiebt rot markierte Bilder sicher in den Unterordner `_Aussortiert`.
+- **SD Card & Folder Import (`+ Import`):** Automatically detects connected SD cards (`DCIM` and Sony `PRIVATE\M4ROOT\CLIP`), clusters consecutive shooting days into event groups, detects already-imported files to prevent duplicates, optionally separates videos (`.MP4`, `.MOV`, etc.) into a dedicated video folder, and safely copies files without modifying the card.
+- **Automatic Burst Grouping & Manual Split:** Groups burst shots and near-duplicates by EXIF timestamp and visual similarity, and lets you split any group at a chosen image (`Split from here`).
+- **Local AI Focus & Sharpness Analysis:** Detects faces, people, animals (dogs, cats, birds, etc.), and Sony camera AF points, measures sharpness directly on the subject, and flags misfocus (e.g. sharp background while subject is soft).
+- **100% Focus Crop & 24 MP RAW Zoom (`Q`):** Instant 100% detail crop with **Shutter Speed**, **Aperture**, and **ISO** right below the crop, plus click-and-drag panning.
+- **Non-Destructive Export:** Writes standard `.xmp` sidecar files (`Rating` and `Label`) compatible with Capture One, Lightroom, and Bridge, or safely moves rejected shots into a `_Aussortiert` subfolder.
 
 ---
 
-## Nutzung für Freunde (ohne Python / ohne Installation)
+## Quick Start (Windows Portable — No Python Required)
 
-1. Unter **[Releases](https://github.com/schimaere/photo-culler/releases/latest)** die Datei **`PhotoCuller-Portable.zip`** herunterladen und entpacken (z. B. in `Downloads\PhotoCuller`).
-2. Im entpackten Ordner **`PhotoCuller.exe`** doppelklicken.
-   > **Hinweis zu Windows SmartScreen / Smart App Control:** Da die `.exe` nicht kostenpflichtig digital signiert ist:
-   > - Bei **Windows SmartScreen** (*"Windows protected your PC"*): Auf **More info** → **Run anyway** klicken.
-   > - Falls ein neuer Windows-11-PC **Smart App Control** aktiv hat und die `.exe` komplett blockiert: Stattdessen oben auf dieser GitHub-Seite auf **Code → Download ZIP** klicken, entpacken und **`setup_windows.bat`** doppelklicken – das richtet automatisch signiertes Python + alle Abhängigkeiten mit einem Klick ein (danach Start über **`start_culler.bat`**).
-3. Kurz warten (~2–3 Sekunden), bis sich automatisch `http://127.0.0.1:8765` im Browser öffnet. Das schwarze **Console Window** während der Nutzung einfach offen lassen (zum Beenden schließen).
-4. **Ordner wählen oder importieren:**
-   - Über **`+ Import`** direkt von SD-Karte importieren (Zielordner für Bilder/Videos lassen sich im Dialog einstellen; wer **kein Capture One** nutzt, deaktiviert einfach den Haken **`Capture One Modus`**).
-   - Oder oben über **`Ordner…`** einen bestehenden Bilder-Ordner wählen und auf **`Scannen`** klicken.
+1. Download **`PhotoCuller-Portable.zip`** from **[Releases](https://github.com/schimaere/photo-culler/releases/latest)** and extract it (e.g. to `Downloads\PhotoCuller`).
+2. Double-click **`PhotoCuller.exe`** inside the extracted folder.
+   > **Windows SmartScreen / Smart App Control Note:** Because the executable is not commercially code-signed:
+   > - On **Windows SmartScreen** (*"Windows protected your PC"*): click **More info** → **Run anyway**.
+   > - If **Windows 11 Smart App Control** is enabled and blocks unsigned `.exe` files: use the [Install from Source](#install-from-source-smart-app-control-fallback) method below instead.
+3. Wait a couple of seconds until `http://127.0.0.1:8765` opens automatically in your browser. Keep the console window open while using the app (close it to exit).
+4. **Import or open a folder:**
+   - Click **`+ Import`** to copy photos/videos from an SD card or folder. You can customize target folders and uncheck **`Capture One Modus`** if you do not use Capture One.
+   - Or click **`Ordner…`** in the top bar to pick any existing photo folder and click **`Scannen`**.
 
-### Wichtigste Tastenkürzel
+---
 
-| Taste | Aktion |
+## Install from Source (Smart App Control Fallback)
+
+If Windows 11 Smart App Control blocks unsigned executables, running via officially signed Python works without issues:
+
+1. Download this repository via **Code → Download ZIP** and extract it (or `git clone https://github.com/schimaere/photo-culler.git`).
+2. Double-click **`setup_windows.bat`** — this automatically installs Python 3.12 (via `winget` if missing), sets up `.venv`, installs dependencies, downloads the local AI models (~26 MB), and launches Photo Culler.
+3. On subsequent runs, double-click **`start_culler.bat`**.
+
+---
+
+## Keyboard Shortcuts
+
+| Key | Action |
 | :--- | :--- |
-| `←` / `→` | Vorheriges / nächstes Bild (bzw. Serie) |
-| `3` | Grün (Top / 5★) |
-| `2` | Gelb (Duplikat / 3★) |
-| `1` | Rot (Aussortieren / 1★) |
+| `←` / `→` | Previous / next photo (or burst) |
+| `3` | Green (Best / 5★) |
+| `2` | Yellow (Duplicate / 3★) |
+| `1` | Red (Reject / 1★) |
 | `0` | Neutral |
-| `Space` | 100%-Fokus-Crop im Hauptbild umschalten |
-| `Q` | Echten 24-MP-RAW-Zoom ein-/ausschalten |
-| `Klick / Ziehen` | Fokus-Punkt neu setzen bzw. im Zoom verschieben |
-| `R` | Auf automatisch erkannten Fokus zurücksetzen |
-| `E` | Bild / Serie als erledigt abhaken (`✓`) |
+| `Space` | Toggle 100% focus crop in main view |
+| `Q` | Toggle full 24 MP RAW zoom |
+| `Click / Drag` | Set custom focus point / pan while zoomed |
+| `R` | Reset to auto-detected focus point |
+| `E` | Mark photo / burst as done (`✓`) |
 
 ---
 
-## Entwicklung & eigene `.exe` bauen
+## Development & Building the Portable Package
 
-### Voraussetzungen & Dev-Start
+### Run in Development Mode
 
 ```powershell
 python -m venv .venv
@@ -52,10 +64,16 @@ pip install -r requirements.txt
 python -m app.main
 ```
 
-### Portable `.exe` + ZIP erstellen
+### Run Unit Tests
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+### Build Portable Executable & ZIP
 
 ```powershell
 .\build_exe.ps1
 ```
 
-Erzeugt unter `dist\PhotoCuller\` das komplette Portable-Paket (inkl. vorinstallierter KI-Modelle aus `.culler_models\`) sowie `dist\PhotoCuller-Portable.zip` zum Weitergeben.
+Creates `dist\PhotoCuller\` (with pre-bundled ONNX models from `.culler_models\`) and `dist\PhotoCuller-Portable.zip`.
