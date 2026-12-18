@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import re
 from typing import Any, Optional
 
 import cv2
 import numpy as np
 from PIL import Image
 
-from app.preview import load_oriented_preview, read_exif_and_preview_loc
+from app.preview import load_oriented_preview, read_exif_full
 from app.vision import SubjectDetection, detect_subjects
 
 
@@ -39,6 +40,9 @@ class PhotoMetrics:
     misfocus: bool
     blurry: bool
     dhash: int
+    shutter_speed: Optional[str] = None
+    aperture: Optional[str] = None
+    iso: Optional[int] = None
 
 
 def _compute_dhash(gray: np.ndarray) -> int:
@@ -152,7 +156,7 @@ def analyze_image(
     blur_threshold: float = 82.0,
 ) -> PhotoMetrics:
     """Analyze a single RAW or JPEG image for sharpness, person/face focus, and dHash."""
-    timestamp, af_point, jpeg_loc, orientation = read_exif_and_preview_loc(path)
+    timestamp, af_point, jpeg_loc, orientation, exposure = read_exif_full(path)
     img: Image.Image = load_oriented_preview(
         path, cache_dir=cache_dir, jpeg_loc=jpeg_loc, orientation=orientation
     )
@@ -286,7 +290,87 @@ def analyze_image(
         misfocus=misfocus,
         blurry=blurry,
         dhash=dhash,
+        shutter_speed=exposure.get("shutter_speed"),
+        aperture=exposure.get("aperture"),
+        iso=exposure.get("iso"),
     )
+
+
+def _is_base_blurry(item: dict[str, Any], blur_threshold: float) -> bool:
+    eff_thresh = blur_threshold * (0.55 if item.get("is_night") else 1.0)
+    face_sharp = item.get("face_sharpness")
+    if face_sharp is not None and face_sharp < (eff_thresh * 0.85):
+        return True
+    return bool(item.get("subject_sharpness", 0.0) < eff_thresh and item.get("sharpness", 0.0) < eff_thresh)
+
+
+def _apply_group_ranking(
+    group_dicts: list[dict[str, Any]],
+    burst_id: Optional[str],
+    blur_threshold: float = 82.0,
+    preserve_reviewed_decision: bool = False,
+    reset_reviewed: bool = False,
+) -> None:
+    """Rank items inside a single burst (or standalone photo) in-place."""
+    is_burst = len(group_dicts) >= 2 and burst_id is not None
+    best_path: Optional[str] = None
+    best_score = 0.0
+
+    if is_burst:
+        sharp_candidates = [
+            d for d in group_dicts if not (_is_base_blurry(d, blur_threshold) or d.get("misfocus"))
+        ]
+        sharp_peak = max((d.get("subject_sharpness", 0.0) for d in sharp_candidates), default=0.0)
+
+        def _burst_rank(d: dict[str, Any]) -> tuple[int, int, float, float]:
+            base_blur = _is_base_blurry(d, blur_threshold)
+            is_clean = 0 if (base_blur or d.get("misfocus")) else 1
+            subj_sharp = float(d.get("subject_sharpness", 0.0))
+            is_near_peak = 1 if (sharp_peak > 0 and subj_sharp >= sharp_peak * 0.72) else 0
+            vis_val = float(d.get("face_visibility", 0.0))
+            has_face_hint = 1 if (vis_val >= 0.35 and is_clean and is_near_peak) else 0
+            vis = vis_val if (is_clean and is_near_peak) else 0.0
+            return (is_clean, has_face_hint, round(vis, 2), subj_sharp)
+
+        winner = max(group_dicts, key=_burst_rank)
+        best_path = winner["path"]
+        best_score = float(winner.get("subject_sharpness", 0.0))
+
+    for d in group_dicts:
+        eff_thresh = blur_threshold * (0.55 if d.get("is_night") else 1.0)
+        base_blur = _is_base_blurry(d, blur_threshold)
+        subj_sharp = float(d.get("subject_sharpness", 0.0))
+        rel_blur = (
+            is_burst
+            and (d["path"] != best_path)
+            and (best_score > 0)
+            and (subj_sharp < best_score * 0.4)
+            and (subj_sharp < eff_thresh * 1.5)
+        )
+        is_blur = base_blur or rel_blur
+        if is_burst:
+            if d["path"] == best_path:
+                suggestion = "reject" if (base_blur and d.get("misfocus")) else "best"
+            elif is_blur or d.get("misfocus"):
+                suggestion = "reject"
+            else:
+                suggestion = "duplicate"
+        else:
+            suggestion = "reject" if (is_blur or d.get("misfocus")) else "ok"
+
+        d["blurry"] = is_blur
+        d["burst_id"] = burst_id if is_burst else None
+        d["burst_size"] = len(group_dicts) if is_burst else 1
+        d["is_burst_best"] = (d["path"] == best_path) if is_burst else False
+        d["suggestion"] = suggestion
+        if reset_reviewed:
+            d["reviewed"] = False
+            if d.get("decision") != "reject":
+                d["decision"] = suggestion
+        elif not preserve_reviewed_decision or not d.get("reviewed"):
+            d["decision"] = suggestion
+        elif not is_burst and d.get("decision") == "duplicate":
+            d["decision"] = suggestion
 
 
 def group_and_suggest(
@@ -319,78 +403,95 @@ def group_and_suggest(
     for grp in groups:
         is_burst = len(grp) >= 2
         burst_id: Optional[str] = None
-        best_path: Optional[str] = None
-        best_score = 0.0
         if is_burst:
             burst_counter += 1
             burst_id = f"B{burst_counter:03d}"
 
-            # Best sharp score among non-misfocus shots sets the sharpness bar
-            sharp_candidates = [m for m in grp if not (m.blurry or m.misfocus)]
-            sharp_peak = max((m.subject_sharpness for m in sharp_candidates), default=0.0)
-
-            def _burst_rank(m: PhotoMetrics) -> tuple[int, int, float, float]:
-                is_clean = 0 if (m.blurry or m.misfocus) else 1
-                is_near_peak = 1 if (sharp_peak > 0 and m.subject_sharpness >= sharp_peak * 0.72) else 0
-                has_face_hint = 1 if (m.face_visibility >= 0.35 and is_clean and is_near_peak) else 0
-                vis = m.face_visibility if (is_clean and is_near_peak) else 0.0
-                return (is_clean, has_face_hint, round(vis, 2), m.subject_sharpness)
-
-            winner = max(grp, key=_burst_rank)
-            best_path = winner.path
-            best_score = winner.subject_sharpness
-
-        for m in grp:
-            eff_thresh = blur_threshold * (0.55 if m.is_night else 1.0)
-            rel_blur = (
-                is_burst
-                and (m.path != best_path)
-                and (best_score > 0)
-                and (m.subject_sharpness < best_score * 0.4)
-                and (m.subject_sharpness < eff_thresh * 1.5)
-            )
-            is_blur = m.blurry or rel_blur
-            if is_burst:
-                if m.path == best_path:
-                    suggestion = "reject" if (m.blurry and m.misfocus) else "best"
-                elif is_blur or m.misfocus:
-                    suggestion = "reject"
-                else:
-                    suggestion = "duplicate"
-            else:
-                suggestion = "reject" if (is_blur or m.misfocus) else "ok"
-
-            results.append(
-                {
-                    "path": m.path,
-                    "filename": m.filename,
-                    "timestamp": m.timestamp,
-                    "width": m.width,
-                    "height": m.height,
-                    "sharpness": m.sharpness,
-                    "subject_sharpness": m.subject_sharpness,
-                    "face_count": m.face_count,
-                    "person_count": m.person_count,
-                    "animal_count": m.animal_count,
-                    "face_sharpness": m.face_sharpness,
-                    "face_visibility": m.face_visibility,
-                    "face_box": m.face_box,
-                    "person_box": m.person_box,
-                    "animal_box": m.animal_box,
-                    "animal_label": m.animal_label,
-                    "focus_source": m.focus_source,
-                    "focus_x": m.focus_x,
-                    "focus_y": m.focus_y,
-                    "is_night": m.is_night,
-                    "misfocus": m.misfocus,
-                    "blurry": is_blur,
-                    "burst_id": burst_id,
-                    "burst_size": len(grp),
-                    "is_burst_best": (m.path == best_path),
-                    "suggestion": suggestion,
-                    "decision": suggestion,
-                    "reviewed": False,
-                }
-            )
+        grp_dicts = [
+            {
+                "path": m.path,
+                "filename": m.filename,
+                "timestamp": m.timestamp,
+                "width": m.width,
+                "height": m.height,
+                "sharpness": m.sharpness,
+                "subject_sharpness": m.subject_sharpness,
+                "face_count": m.face_count,
+                "person_count": m.person_count,
+                "animal_count": m.animal_count,
+                "face_sharpness": m.face_sharpness,
+                "face_visibility": m.face_visibility,
+                "face_box": m.face_box,
+                "person_box": m.person_box,
+                "animal_box": m.animal_box,
+                "animal_label": m.animal_label,
+                "focus_source": m.focus_source,
+                "focus_x": m.focus_x,
+                "focus_y": m.focus_y,
+                "is_night": m.is_night,
+                "misfocus": m.misfocus,
+                "blurry": m.blurry,
+                "shutter_speed": m.shutter_speed,
+                "aperture": m.aperture,
+                "iso": m.iso,
+                "reviewed": False,
+            }
+            for m in grp
+        ]
+        _apply_group_ranking(grp_dicts, burst_id, blur_threshold=blur_threshold)
+        results.extend(grp_dicts)
 
     return results
+
+
+def split_burst_items(
+    items: list[dict[str, Any]],
+    burst_id: str,
+    split_path: str,
+    blur_threshold: float = 82.0,
+) -> list[dict[str, Any]]:
+    """Split a burst group starting at split_path so split_path and all following items form a new group."""
+    burst_indices = [idx for idx, it in enumerate(items) if it.get("burst_id") == burst_id]
+    if len(burst_indices) < 2:
+        raise ValueError("Serie nicht gefunden oder hat weniger als 2 Bilder")
+
+    split_pos: Optional[int] = None
+    for pos, idx in enumerate(burst_indices):
+        if items[idx].get("path") == split_path:
+            split_pos = pos
+            break
+    if split_pos is None:
+        raise ValueError("Bild nicht in dieser Serie gefunden")
+    if split_pos == 0:
+        raise ValueError("Teilen ab dem ersten Bild der Serie nicht möglich")
+
+    head_items = [items[i] for i in burst_indices[:split_pos]]
+    tail_items = [items[i] for i in burst_indices[split_pos:]]
+
+    existing_ids = {str(it.get("burst_id")) for it in items if it.get("burst_id")}
+    base_id = re.sub(r"-\d+$", "", burst_id)
+    suffix = 2
+    while f"{base_id}-{suffix}" in existing_ids:
+        suffix += 1
+    next_id = f"{base_id}-{suffix}"
+
+    if len(head_items) == 1:
+        head_bid: Optional[str] = None
+        tail_bid: Optional[str] = burst_id if len(tail_items) >= 2 else None
+    else:
+        head_bid = burst_id
+        tail_bid = next_id if len(tail_items) >= 2 else None
+
+    _apply_group_ranking(
+        head_items,
+        head_bid,
+        blur_threshold=blur_threshold,
+        preserve_reviewed_decision=True,
+    )
+    _apply_group_ranking(
+        tail_items,
+        tail_bid,
+        blur_threshold=blur_threshold,
+        reset_reviewed=True,
+    )
+    return items

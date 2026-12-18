@@ -9,7 +9,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter
 
-from app.analyzer import PhotoMetrics, analyze_image, group_and_suggest
+from app.analyzer import PhotoMetrics, analyze_image, group_and_suggest, split_burst_items
+from app.preview import _extract_iso, _format_aperture, _format_shutter_speed
 from app.xmp import read_xmp_decision, write_xmp_decision
 
 
@@ -180,6 +181,102 @@ class TestAnalyzerAndXmp(unittest.TestCase):
 
             write_xmp_decision(raw_path, "reject")
             self.assertEqual(read_xmp_decision(raw_path), "reject")
+
+    def test_split_burst_2_and_2_and_standalone(self) -> None:
+        metrics = [
+            PhotoMetrics(
+                path=f"img{i}.arw", filename=f"img{i}.arw", timestamp=100.0 + i * 0.3,
+                width=1600, height=1080, sharpness=s, subject_sharpness=s,
+                face_count=0, person_count=0, animal_count=0, face_sharpness=None,
+                face_visibility=0.0, face_box=None, person_box=None, animal_box=None,
+                animal_label=None, focus_source="sharpness_map", focus_x=0.5, focus_y=0.5,
+                is_night=False, misfocus=False, blurry=False, dhash=11111,
+            )
+            for i, s in enumerate([200.0, 150.0, 180.0, 220.0])
+        ]
+        grouped = group_and_suggest(metrics)
+        self.assertTrue(all(it["burst_id"] == "B001" for it in grouped))
+
+        split_burst_items(grouped, "B001", "img2.arw")
+        self.assertEqual(grouped[0]["burst_id"], "B001")
+        self.assertEqual(grouped[1]["burst_id"], "B001")
+        self.assertEqual(grouped[0]["decision"], "best")
+        self.assertEqual(grouped[1]["decision"], "duplicate")
+
+        self.assertEqual(grouped[2]["burst_id"], "B001-2")
+        self.assertEqual(grouped[3]["burst_id"], "B001-2")
+        self.assertEqual(grouped[2]["decision"], "duplicate")
+        self.assertEqual(grouped[3]["decision"], "best")
+
+        split_burst_items(grouped, "B001-2", "img3.arw")
+        self.assertIsNone(grouped[2]["burst_id"])
+        self.assertIsNone(grouped[3]["burst_id"])
+        self.assertEqual(grouped[2]["decision"], "ok")
+        self.assertEqual(grouped[3]["decision"], "ok")
+
+    def test_split_burst_api_persists_cache(self) -> None:
+        import app.main as main_mod
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            orig_cache = main_mod.CACHE_BASE
+            main_mod.CACHE_BASE = tmp / ".cache"
+            try:
+                folder = tmp / "2026-01 SplitTest"
+                folder.mkdir()
+                items = [
+                    {
+                        "path": str(folder / f"DSC00{i}.ARW"),
+                        "filename": f"DSC00{i}.ARW",
+                        "timestamp": 100.0 + i * 0.2,
+                        "width": 1600,
+                        "height": 1080,
+                        "sharpness": 180.0 + i * 10.0,
+                        "subject_sharpness": 180.0 + i * 10.0,
+                        "face_sharpness": None,
+                        "face_visibility": 0.0,
+                        "is_night": False,
+                        "misfocus": False,
+                        "blurry": False,
+                        "burst_id": "B001",
+                        "burst_size": 4,
+                        "is_burst_best": (i == 3),
+                        "suggestion": "best" if i == 3 else "duplicate",
+                        "decision": "best" if i == 3 else "duplicate",
+                        "reviewed": False,
+                    }
+                    for i in range(4)
+                ]
+                main_mod._save_state_to_cache(folder, items)
+                with main_mod._state_lock:
+                    main_mod._scan_state["folder"] = str(folder)
+                    main_mod._scan_state["items"] = [dict(i) for i in items]
+
+                res = main_mod.split_burst(
+                    main_mod.SplitBurstRequest(burst_id="B001", split_path=str(folder / "DSC002.ARW"))
+                )
+                self.assertTrue(res["ok"])
+                summary = main_mod._summarize_cached_state(folder)
+                self.assertEqual(summary["bursts_total"], 2)
+            finally:
+                main_mod.CACHE_BASE = orig_cache
+
+    def test_exif_formatting_helpers(self) -> None:
+        class Ratio:
+            def __init__(self, num: int, den: int) -> None:
+                self.num = num
+                self.den = den
+
+        class FakeTag:
+            def __init__(self, val) -> None:
+                self.values = [val]
+
+        self.assertEqual(_format_shutter_speed(FakeTag(Ratio(1, 500))), "1/500 s")
+        self.assertEqual(_format_shutter_speed(FakeTag(Ratio(13, 10))), "1.3 s")
+        self.assertEqual(_format_shutter_speed(FakeTag(Ratio(4, 1))), "4 s")
+        self.assertEqual(_format_aperture(FakeTag(Ratio(14, 5))), "f/2.8")
+        self.assertEqual(_format_aperture(FakeTag(Ratio(4, 1))), "f/4")
+        self.assertEqual(_extract_iso({"EXIF ISOSpeedRatings": FakeTag(800)}), 800)
 
 
 if __name__ == "__main__":

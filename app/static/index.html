@@ -324,6 +324,35 @@
       background: #000;
       border: 1px solid var(--border);
     }
+    .exif-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+    }
+    .exif-cell {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-width: 0;
+    }
+    .exif-label {
+      font-size: 10px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .exif-val {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
     .action-row { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
     .btn-best.active { background: #1e6b43; border-color: var(--green); }
     .btn-dup.active { background: #6b5916; border-color: var(--yellow); }
@@ -894,6 +923,90 @@
       };
     }
 
+    function isSplitCandidate(item) {
+      if (!item || !item.burst_id) return false;
+      const firstMember = state.items.find((i) => i.burst_id === item.burst_id);
+      return !!firstMember && firstMember.path !== item.path;
+    }
+
+    function formatExifCompact(item) {
+      const parts = [];
+      if (item.shutter_speed) parts.push(item.shutter_speed);
+      if (item.aperture) parts.push(item.aperture);
+      if (item.iso != null) parts.push(`ISO ${item.iso}`);
+      return parts.join(" · ");
+    }
+
+    function renderExifGridHtml(item) {
+      return `
+        <div class="exif-cell"><span class="exif-label">Shutter</span><span class="exif-val">${item.shutter_speed || "—"}</span></div>
+        <div class="exif-cell"><span class="exif-label">Aperture</span><span class="exif-val">${item.aperture || "—"}</span></div>
+        <div class="exif-cell"><span class="exif-label">ISO</span><span class="exif-val">${item.iso != null ? item.iso : "—"}</span></div>
+      `;
+    }
+
+    async function ensureExifLoaded(item) {
+      if (!item || item._exifFetched || item.shutter_speed !== undefined) return;
+      item._exifFetched = true;
+      try {
+        const res = await fetch(`/api/exif?path=${encodeURIComponent(item.path)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        item.shutter_speed = data.shutter_speed ?? null;
+        item.aperture = data.aperture ?? null;
+        item.iso = data.iso ?? null;
+        const box = $("exifBox");
+        if (box && box.dataset.path === item.path) {
+          box.innerHTML = renderExifGridHtml(item);
+        }
+        document.querySelectorAll("[data-exif-path]").forEach((el) => {
+          if (el.dataset.exifPath === item.path) {
+            const text = formatExifCompact(item);
+            el.textContent = text;
+            el.style.display = text ? "inline-block" : "none";
+          }
+        });
+      } catch (_) {}
+    }
+
+    async function splitBurstAt(item) {
+      if (!isSplitCandidate(item)) return;
+      const blurThreshold = Number($("blurThreshold").value) || 82;
+      const res = await fetch("/api/split-burst", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          burst_id: item.burst_id,
+          split_path: item.path,
+          blur_threshold: blurThreshold,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showToast("Teilen fehlgeschlagen: " + (err.detail || res.statusText));
+        return;
+      }
+      const data = await res.json();
+      const targetPath = item.path;
+      state.items = data.items || state.items;
+      state.customFocus = null;
+      const list = filteredItems();
+      const nextIdx = list.findIndex((i) => i.path === targetPath);
+      if (nextIdx >= 0) {
+        state.selectedIndex = nextIdx;
+      } else if (state.selectedIndex >= list.length) {
+        state.selectedIndex = Math.max(0, list.length - 1);
+      }
+      renderAll();
+      loadFolders();
+      const updated = state.items.find((i) => i.path === targetPath);
+      if (updated && updated.burst_id) {
+        showToast(`Gruppe geteilt → ab ${item.filename} jetzt Serie ${updated.burst_id}.`);
+      } else {
+        showToast(`Gruppe geteilt → ${item.filename} ist jetzt ein Einzelbild.`);
+      }
+    }
+
     function renderStage() {
       $("resetFocusBtn").disabled = !state.customFocus;
       const stage = $("stage");
@@ -925,10 +1038,11 @@
         $("burstDoneBtn").onclick = () => toggleReviewed(cur, false);
         const grid = $("burstGrid");
         const zoomImgs = [];
-        for (const m of burstMembers) {
+        burstMembers.forEach((m, bIdx) => {
           const card = document.createElement("div");
           card.className = `burst-card decision-${m.decision}`;
           const imgSrc = state.cropMode ? cropUrl(m, cropSize) : thumbUrl(m.path, thumbSize);
+          const exifCompact = formatExifCompact(m);
           card.innerHTML = `
             <div class="burst-img-wrap">
               <div class="img-wrap" style="height:auto;">
@@ -940,10 +1054,12 @@
               <b>${m.filename}</b>
               <span class="badge ${m.is_burst_best ? 'green' : ''}">Schärfe ${m.subject_sharpness} · ${focusSourceLabel(m)}</span>
             </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
               ${m.misfocus ? '<span class="badge orange">Fehlfokus</span>' : ''}
               ${m.blurry ? '<span class="badge red">Unscharf</span>' : ''}
               <span class="badge">${decisionLabel(m.decision)}</span>
+              <span class="badge" data-exif-path="${m.path}" style="${exifCompact ? '' : 'display:none;'}">${exifCompact}</span>
+              ${bIdx > 0 ? `<button data-act="split" style="margin-left:auto;padding:2px 8px;font-size:11px;" title="Gruppe ab diesem Bild teilen — alles ab hier wird eine neue Gruppe">✂ Ab hier teilen</button>` : ''}
             </div>
             <div style="display:flex;gap:6px;">
               <button class="primary" style="flex:1" data-act="best">Beste (Rest Gelb)</button>
@@ -957,14 +1073,18 @@
           card.querySelector('[data-act="best"]').onclick = () => pickBurstBest(m.burst_id, m.path, false);
           card.querySelector('[data-act="best-rej"]').onclick = () => pickBurstBest(m.burst_id, m.path, true);
           card.querySelector('[data-act="rej"]').onclick = () => setDecision(m, "reject");
+          const splitBtn = card.querySelector('[data-act="split"]');
+          if (splitBtn) splitBtn.onclick = () => splitBurstAt(m);
           grid.appendChild(card);
-        }
+          ensureExifLoaded(m);
+        });
         return;
       }
 
       const mainImgSrc = state.cropMode ? cropUrl(cur, 650) : thumbUrl(cur.path, 1400);
       const markerHtml = renderFocusMarker(cur);
       const focusTypeLabel = focusSourceLabel(cur);
+      const canSplit = isSplitCandidate(cur);
       stage.innerHTML = `
         <div class="viewer-header">
           <b>${cur.filename}</b>
@@ -989,6 +1109,9 @@
               <span>${decisionLabel(cur.decision)}</span>
             </div>
             <img src="${cropUrl(cur, 420)}" alt="Focus Crop" />
+            <div class="exif-grid" id="exifBox" data-path="${cur.path}">
+              ${renderExifGridHtml(cur)}
+            </div>
             <div class="action-row">
               <button class="btn-best ${cur.decision === 'best' ? 'active' : ''}" data-dec="best">3 · Grün (Top)</button>
               <button class="btn-dup ${cur.decision === 'duplicate' ? 'active' : ''}" data-dec="duplicate">2 · Gelb (Duplikat)</button>
@@ -996,9 +1119,11 @@
               <button class="btn-ok ${cur.decision === 'ok' ? 'active' : ''}" data-dec="ok">0 · Neutral</button>
             </div>
             ${cur.burst_id ? `<button class="primary" id="jumpBurstBtn">Serie ${cur.burst_id} vergleichen →</button>` : ''}
+            ${canSplit ? `<button id="splitBurstBtn" title="Gruppe ab diesem Bild teilen — alles ab hier wird eine neue Gruppe">✂ Gruppe ab hier teilen</button>` : ''}
           </div>
         </div>
       `;
+      ensureExifLoaded(cur);
       const mainImg = $("singleMainImg");
       wireImageInteraction(mainImg, () => [mainImg], cur, false);
       stage.querySelectorAll("[data-dec]").forEach((btn) => {
@@ -1013,6 +1138,10 @@
           state.selectedIndex = Math.max(0, newIdx);
           renderAll();
         };
+      }
+      const sb = $("splitBurstBtn");
+      if (sb) {
+        sb.onclick = () => splitBurstAt(cur);
       }
     }
 

@@ -9,7 +9,7 @@ import threading
 from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import exifread
 import rawpy
@@ -50,17 +50,75 @@ def _orient_point(sx: float, sy: float, orient_val: int) -> tuple[float, float]:
     return (sx, sy)
 
 
-def read_exif_and_preview_loc(
+def _ratio_to_float(raw_val: Any) -> Optional[float]:
+    try:
+        if hasattr(raw_val, "num") and hasattr(raw_val, "den"):
+            return float(raw_val.num) / float(raw_val.den) if raw_val.den else None
+        return float(raw_val)
+    except Exception:
+        return None
+
+
+def _format_shutter_speed(tag: Any) -> Optional[str]:
+    if not tag or not getattr(tag, "values", None):
+        return None
+    raw = tag.values[0]
+    sec = _ratio_to_float(raw)
+    if sec is None or sec <= 0:
+        return None
+    if sec >= 1.0:
+        if abs(sec - round(sec)) < 0.05:
+            return f"{int(round(sec))} s"
+        return f"{sec:.1f} s"
+    num = getattr(raw, "num", None)
+    den = getattr(raw, "den", None)
+    if isinstance(num, int) and isinstance(den, int) and num == 1 and den > 1:
+        return f"1/{den} s"
+    if sec < 0.3:
+        return f"1/{max(1, int(round(1.0 / sec)))} s"
+    return f"{sec:.1f} s"
+
+
+def _format_aperture(tag: Any) -> Optional[str]:
+    if not tag or not getattr(tag, "values", None):
+        return None
+    fval = _ratio_to_float(tag.values[0])
+    if fval is None or fval <= 0:
+        return None
+    return f"f/{round(fval, 1):g}"
+
+
+def _extract_iso(tags: dict[str, Any]) -> Optional[int]:
+    tag = tags.get("EXIF ISOSpeedRatings") or tags.get("EXIF PhotographicSensitivity")
+    if not tag:
+        return None
+    vals = getattr(tag, "values", None)
+    if vals:
+        try:
+            iso_val = int(vals[0])
+            return iso_val if iso_val > 0 else None
+        except Exception:
+            pass
+    try:
+        iso_val = int(str(tag).strip())
+        return iso_val if iso_val > 0 else None
+    except Exception:
+        return None
+
+
+def _read_exif_impl(
     path: Path,
-) -> tuple[float, Optional[tuple[float, float]], Optional[tuple[int, int]], int]:
-    """Read EXIF timestamp, Sony AF point, embedded JPEG offset/length, and orientation."""
+    details: bool = True,
+) -> tuple[float, Optional[tuple[float, float]], Optional[tuple[int, int]], int, dict[str, Any]]:
+    """Read EXIF timestamp, Sony AF point, embedded JPEG offset/length, orientation, and exposure."""
     timestamp: Optional[float] = None
     af_point: Optional[tuple[float, float]] = None
     jpeg_loc: Optional[tuple[int, int]] = None
     orient_val = 1
+    exposure: dict[str, Any] = {"shutter_speed": None, "aperture": None, "iso": None}
     try:
         with path.open("rb") as fh:
-            tags = exifread.process_file(fh, details=True)
+            tags = exifread.process_file(fh, details=details)
         dt_tag = tags.get("EXIF DateTimeOriginal") or tags.get("Image DateTime")
         if dt_tag:
             dt = datetime.strptime(str(dt_tag).strip(), "%Y:%m:%d %H:%M:%S")
@@ -76,25 +134,51 @@ def read_exif_and_preview_loc(
         if orient_tag and getattr(orient_tag, "values", None):
             orient_val = int(orient_tag.values[0])
 
-        focus_tag = tags.get("MakerNote Tag 0x2027")
-        if focus_tag and getattr(focus_tag, "values", None) and len(focus_tag.values) >= 4:
-            fw, fh_raw, fx, fy = (int(v) for v in focus_tag.values[:4])
-            if fw > 0 and fh_raw > 0 and 0 <= fx <= fw and 0 <= fy <= fh_raw:
-                ox, oy = _orient_point(fx / fw, fy / fh_raw, orient_val)
-                af_point = (round(max(0.0, min(1.0, ox)), 4), round(max(0.0, min(1.0, oy)), 4))
+        exposure["shutter_speed"] = _format_shutter_speed(tags.get("EXIF ExposureTime"))
+        exposure["aperture"] = _format_aperture(tags.get("EXIF FNumber"))
+        exposure["iso"] = _extract_iso(tags)
 
-        off_tag = tags.get("Image JPEGInterchangeFormat")
-        len_tag = tags.get("Image JPEGInterchangeFormatLength")
-        if off_tag and len_tag and getattr(off_tag, "values", None) and getattr(len_tag, "values", None):
-            off_val = int(off_tag.values[0])
-            len_val = int(len_tag.values[0])
-            if off_val > 0 and len_val > 10_000:
-                jpeg_loc = (off_val, len_val)
+        if details:
+            focus_tag = tags.get("MakerNote Tag 0x2027")
+            if focus_tag and getattr(focus_tag, "values", None) and len(focus_tag.values) >= 4:
+                fw, fh_raw, fx, fy = (int(v) for v in focus_tag.values[:4])
+                if fw > 0 and fh_raw > 0 and 0 <= fx <= fw and 0 <= fy <= fh_raw:
+                    ox, oy = _orient_point(fx / fw, fy / fh_raw, orient_val)
+                    af_point = (round(max(0.0, min(1.0, ox)), 4), round(max(0.0, min(1.0, oy)), 4))
+
+            off_tag = tags.get("Image JPEGInterchangeFormat")
+            len_tag = tags.get("Image JPEGInterchangeFormatLength")
+            if off_tag and len_tag and getattr(off_tag, "values", None) and getattr(len_tag, "values", None):
+                off_val = int(off_tag.values[0])
+                len_val = int(len_tag.values[0])
+                if off_val > 0 and len_val > 10_000:
+                    jpeg_loc = (off_val, len_val)
     except Exception:
         pass
     if timestamp is None:
         timestamp = path.stat().st_mtime
-    return timestamp, af_point, jpeg_loc, orient_val
+    return timestamp, af_point, jpeg_loc, orient_val, exposure
+
+
+def read_exif_and_preview_loc(
+    path: Path,
+) -> tuple[float, Optional[tuple[float, float]], Optional[tuple[int, int]], int]:
+    """Read EXIF timestamp, Sony AF point, embedded JPEG offset/length, and orientation."""
+    ts, af, jpeg_loc, orient_val, _ = _read_exif_impl(path, details=True)
+    return ts, af, jpeg_loc, orient_val
+
+
+def read_exif_full(
+    path: Path,
+) -> tuple[float, Optional[tuple[float, float]], Optional[tuple[int, int]], int, dict[str, Any]]:
+    """Read EXIF timestamp, AF point, preview offset, orientation, and exposure metadata."""
+    return _read_exif_impl(path, details=True)
+
+
+def read_exif_exposure(path: Path) -> dict[str, Any]:
+    """Quickly read EXIF shutter speed, aperture, and ISO without MakerNote parsing."""
+    _, _, _, _, exposure = _read_exif_impl(path, details=False)
+    return exposure
 
 
 def read_exif_info(path: Path) -> tuple[float, Optional[tuple[float, float]]]:

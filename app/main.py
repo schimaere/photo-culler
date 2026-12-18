@@ -19,12 +19,13 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from PIL import Image
 from pydantic import BaseModel
 
-from app.analyzer import analyze_image, group_and_suggest
+from app.analyzer import analyze_image, group_and_suggest, split_burst_items
 from app.preview import (
     SUPPORTED_EXTS,
     get_preview_cache_dir,
     load_full_raw_image,
     load_oriented_preview,
+    read_exif_exposure,
 )
 from app.vision import ensure_models
 from app.xmp import read_xmp_decision, sidecar_path_for, write_xmp_decision
@@ -66,6 +67,12 @@ class BurstBestRequest(BaseModel):
     burst_id: str
     best_path: str
     reject_others: bool = False
+
+
+class SplitBurstRequest(BaseModel):
+    burst_id: str
+    split_path: str
+    blur_threshold: float = 82.0
 
 
 class MarkReviewedRequest(BaseModel):
@@ -361,6 +368,27 @@ def set_burst_best(req: BurstBestRequest) -> dict[str, Any]:
     return {"ok": True}
 
 
+@app.post("/api/split-burst")
+def split_burst(req: SplitBurstRequest) -> dict[str, Any]:
+    with _state_lock:
+        folder = Path(_scan_state["folder"]) if _scan_state["folder"] else None
+        items_copy = [dict(it) for it in _scan_state["items"]]
+        try:
+            split_burst_items(
+                items_copy,
+                req.burst_id,
+                req.split_path,
+                blur_threshold=req.blur_threshold,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _scan_state["items"] = items_copy
+
+    if folder:
+        _save_state_to_cache(folder, items_copy)
+    return {"ok": True, "items": items_copy}
+
+
 @app.post("/api/mark-reviewed")
 def mark_reviewed(req: MarkReviewedRequest) -> dict[str, Any]:
     with _state_lock:
@@ -438,6 +466,20 @@ def move_rejected(req: ExportRequest) -> dict[str, Any]:
         _scan_state["items"] = remaining
     _save_state_to_cache(folder, remaining)
     return {"ok": True, "moved": moved, "trash_dir": str(trash_dir)}
+
+
+@app.get("/api/exif")
+def get_exif_exposure(path: str = Query(...)) -> dict[str, Any]:
+    img_path = Path(path)
+    if not img_path.is_file():
+        raise HTTPException(status_code=404, detail="Bild nicht gefunden")
+    exposure = read_exif_exposure(img_path)
+    with _state_lock:
+        for item in _scan_state["items"]:
+            if item.get("path") == path:
+                item.update(exposure)
+                break
+    return exposure
 
 
 @app.get("/api/thumb")
