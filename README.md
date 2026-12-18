@@ -100,4 +100,4 @@ python -m app.main
 .\build_exe.ps1
 ```
 
-Creates `dist\PhotoCuller\` (with pre-bundled ONNX models from `.culler_models\`) and `dist\PhotoCuller-Portable.zip`. Pushing a version tag (`git tag v1.0.1 && git push origin v1.0.1`) also triggers GitHub Actions to run all tests, build the portable ZIP, and publish a GitHub Release automatically.
+Creates `dist\PhotoCuller\` (with pre-bundled ONNX models from `.culler_models\`) and `dist\PhotoCuller-Portable.zip`. Every push to `main` (or version tag `v*`) automatically runs tests, builds the portable ZIP, and publishes a new GitHub Release via GitHub Actions.

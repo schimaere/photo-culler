@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional release tag to publish (e.g. v1.0.1); leave empty to build artifact only"
+        description: "Optional release tag (e.g. v1.1.0); leave empty to auto-increment patch version"
         required: false
         default: ""
 
@@ -41,11 +41,16 @@ jobs:
 
   build-and-release:
     needs: test
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     runs-on: windows-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout repository with tags
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -70,17 +75,37 @@ jobs:
           path: dist/PhotoCuller-Portable.zip
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = if ("${{ github.ref }}".StartsWith("refs/tags/")) { "${{ github.ref_name }}" } else { "${{ inputs.release_tag }}".Trim() }
-          if (-not $tag) { exit 0 }
+          git fetch --tags --force
+          if ("${{ github.ref }}".StartsWith("refs/tags/")) {
+            $tag = "${{ github.ref_name }}"
+          } elseif ("${{ inputs.release_tag }}".Trim()) {
+            $tag = "${{ inputs.release_tag }}".Trim()
+          } else {
+            $versions = git tag -l "v*" | ForEach-Object {
+              if ($_ -match '^v(\d+)\.(\d+)\.(\d+)$') {
+                [PSCustomObject]@{
+                  Major = [int]$Matches[1]
+                  Minor = [int]$Matches[2]
+                  Patch = [int]$Matches[3]
+                }
+              }
+            } | Sort-Object Major, Minor, Patch -Descending
+            if ($versions) {
+              $top = $versions[0]
+              $tag = "v$($top.Major).$($top.Minor).$($top.Patch + 1)"
+            } else {
+              $tag = "v1.0.0"
+            }
+          }
+
           $notes = "Portable Windows build (no Python installation required) including pre-bundled local AI models. If Windows 11 Smart App Control blocks unsigned executables, download the Source code ZIP and run ``setup_windows.bat``."
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag "dist\PhotoCuller-Portable.zip" --clobber
           } else {
-            gh release create $tag "dist\PhotoCuller-Portable.zip" --title "Photo Culler $tag" --notes $notes --generate-notes
+            gh release create $tag "dist\PhotoCuller-Portable.zip" --target "${{ github.sha }}" --title "Photo Culler $tag" --notes $notes --generate-notes
           }
