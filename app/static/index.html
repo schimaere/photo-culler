@@ -561,8 +561,37 @@
       if (prevVal) sel.value = prevVal;
     }
 
-    $("folderSelect").addEventListener("change", (e) => {
-      if (e.target.value) $("folderInput").value = e.target.value;
+    $("folderSelect").addEventListener("change", async (e) => {
+      const folder = e.target.value;
+      if (!folder) return;
+      $("folderInput").value = folder;
+      state.folder = folder;
+      try {
+        const res = await fetch("/api/scan", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ folder, only_cached: true }),
+        });
+        if (!res.ok) return;
+        const info = await res.json();
+        if (info.cached) {
+          await fetchScanResult();
+          showToast(`Projekt aus Cache geladen (${info.count} Bilder).`);
+        } else {
+          state.items = [];
+          state.selectedIndex = 0;
+          state.folderDone = false;
+          state.xmpExported = false;
+          state.customFocus = null;
+          renderAll();
+          $("stage").innerHTML = `
+            <div class="empty-state">
+              <h3>Noch nicht gescannt</h3>
+              <p><b>${folder}</b> wurde noch nicht analysiert.<br/>Klicke oben auf <b>Scannen</b>, um den Ordner zu starten.</p>
+            </div>
+          `;
+        }
+      } catch (_) {}
     });
 
     function filteredItems() {

@@ -128,6 +128,8 @@ class TestAnalyzerAndXmp(unittest.TestCase):
             try:
                 folder = tmp / "2026-01 Test"
                 folder.mkdir()
+                (folder / "a.arw").write_bytes(b"")
+                (folder / "b.arw").write_bytes(b"")
                 items = [
                     {"path": str(folder / "a.arw"), "burst_id": "B001", "decision": "best", "reviewed": False},
                     {"path": str(folder / "b.arw"), "burst_id": "B001", "decision": "duplicate", "reviewed": False},
@@ -144,8 +146,28 @@ class TestAnalyzerAndXmp(unittest.TestCase):
 
                 meta = main_mod.set_folder_done(main_mod.FolderDoneRequest(folder=str(folder), done=True))
                 self.assertTrue(meta["folder_done"])
+
+                res_miss = main_mod.start_scan(main_mod.ScanRequest(folder=str(folder), only_cached=True))
+                # Since state.json exists, only_cached should hit the cache
+                self.assertTrue(res_miss["cached"])
+                empty_dir = tmp / "2026-02 Empty"
+                empty_dir.mkdir()
+                res_empty = main_mod.start_scan(main_mod.ScanRequest(folder=str(empty_dir), only_cached=True))
+                self.assertFalse(res_empty["cached"])
+                self.assertFalse(res_empty["started"])
             finally:
                 main_mod.CACHE_BASE = orig_cache
+
+    def test_orient_point_rotations(self) -> None:
+        from app.preview import _orient_point
+
+        self.assertEqual(_orient_point(0.2, 0.3, 1), (0.2, 0.3))
+        x8, y8 = _orient_point(0.2, 0.3, 8)
+        self.assertAlmostEqual(x8, 0.3)
+        self.assertAlmostEqual(y8, 0.8)
+        x6, y6 = _orient_point(0.2, 0.3, 6)
+        self.assertAlmostEqual(x6, 0.7)
+        self.assertAlmostEqual(y6, 0.2)
 
     def test_xmp_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

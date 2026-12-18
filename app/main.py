@@ -54,6 +54,7 @@ class ScanRequest(BaseModel):
     burst_gap_sec: float = 2.5
     group_static_dups: bool = False
     force_rescan: bool = False
+    only_cached: bool = False
 
 
 class DecisionRequest(BaseModel):
@@ -277,6 +278,8 @@ def start_scan(req: ScanRequest) -> dict[str, Any]:
                 _scan_state["error"] = ""
                 _scan_state["items"] = cached
             return {"started": False, "cached": True, "count": len(cached)}
+        if req.only_cached:
+            return {"started": False, "cached": False, "count": 0}
 
     with _state_lock:
         if _scan_state["status"] == "scanning":

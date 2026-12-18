@@ -52,11 +52,12 @@ def _orient_point(sx: float, sy: float, orient_val: int) -> tuple[float, float]:
 
 def read_exif_and_preview_loc(
     path: Path,
-) -> tuple[float, Optional[tuple[float, float]], Optional[tuple[int, int]]]:
-    """Read EXIF timestamp, Sony AF point, and embedded JPEG offset/length in one pass."""
+) -> tuple[float, Optional[tuple[float, float]], Optional[tuple[int, int]], int]:
+    """Read EXIF timestamp, Sony AF point, embedded JPEG offset/length, and orientation."""
     timestamp: Optional[float] = None
     af_point: Optional[tuple[float, float]] = None
     jpeg_loc: Optional[tuple[int, int]] = None
+    orient_val = 1
     try:
         with path.open("rb") as fh:
             tags = exifread.process_file(fh, details=True)
@@ -71,14 +72,14 @@ def read_exif_and_preview_loc(
                     subsec = float(f"0.{digits}")
             timestamp = dt.timestamp() + subsec
 
+        orient_tag = tags.get("Image Orientation")
+        if orient_tag and getattr(orient_tag, "values", None):
+            orient_val = int(orient_tag.values[0])
+
         focus_tag = tags.get("MakerNote Tag 0x2027")
         if focus_tag and getattr(focus_tag, "values", None) and len(focus_tag.values) >= 4:
             fw, fh_raw, fx, fy = (int(v) for v in focus_tag.values[:4])
             if fw > 0 and fh_raw > 0 and 0 <= fx <= fw and 0 <= fy <= fh_raw:
-                orient_tag = tags.get("Image Orientation")
-                orient_val = 1
-                if orient_tag and getattr(orient_tag, "values", None):
-                    orient_val = int(orient_tag.values[0])
                 ox, oy = _orient_point(fx / fw, fy / fh_raw, orient_val)
                 af_point = (round(max(0.0, min(1.0, ox)), 4), round(max(0.0, min(1.0, oy)), 4))
 
@@ -93,18 +94,18 @@ def read_exif_and_preview_loc(
         pass
     if timestamp is None:
         timestamp = path.stat().st_mtime
-    return timestamp, af_point, jpeg_loc
+    return timestamp, af_point, jpeg_loc, orient_val
 
 
 def read_exif_info(path: Path) -> tuple[float, Optional[tuple[float, float]]]:
     """Read EXIF capture timestamp and optional Sony AF focus point."""
-    ts, af, _ = read_exif_and_preview_loc(path)
+    ts, af, _, _ = read_exif_and_preview_loc(path)
     return ts, af
 
 
 def read_capture_timestamp(path: Path) -> float:
     """Read EXIF DateTimeOriginal (+ SubSec) quickly, falling back to file mtime."""
-    ts, _, _ = read_exif_and_preview_loc(path)
+    ts, _, _, _ = read_exif_and_preview_loc(path)
     return ts
 
 
@@ -123,7 +124,7 @@ def extract_preview_bytes(
         return path.read_bytes()
 
     if jpeg_loc is None:
-        _, _, jpeg_loc = read_exif_and_preview_loc(path)
+        _, _, jpeg_loc, _ = read_exif_and_preview_loc(path)
 
     if jpeg_loc is not None:
         off, length = jpeg_loc
@@ -156,24 +157,46 @@ def extract_preview_bytes(
             return buf.getvalue()
 
 
+_ORIENT_TRANSPOSE = {
+    2: Image.Transpose.FLIP_LEFT_RIGHT,
+    3: Image.Transpose.ROTATE_180,
+    4: Image.Transpose.FLIP_TOP_BOTTOM,
+    5: Image.Transpose.TRANSPOSE,
+    6: Image.Transpose.ROTATE_270,
+    7: Image.Transpose.TRANSVERSE,
+    8: Image.Transpose.ROTATE_90,
+}
+
+
 def load_oriented_preview(
     path: Path,
     cache_dir: Optional[Path] = None,
     jpeg_loc: Optional[tuple[int, int]] = None,
+    orientation: Optional[int] = None,
 ) -> Image.Image:
     """Load preview image with EXIF orientation applied, caching extracted JPEG on disk."""
     cached_jpeg: Optional[Path] = None
     if cache_dir is not None:
         stat = path.stat()
-        key = f"{path.stem}_{stat.st_size}_{int(stat.st_mtime)}.jpg"
+        key = f"{path.stem}_{stat.st_size}_{int(stat.st_mtime)}_v2.jpg"
         cached_jpeg = cache_dir / key
         if cached_jpeg.is_file():
             with Image.open(cached_jpeg) as im:
                 return im.convert("RGB")
 
+    if path.suffix.lower() in SUPPORTED_RAW_EXTS and (jpeg_loc is None or orientation is None):
+        _, _, detected_loc, detected_orient = read_exif_and_preview_loc(path)
+        if jpeg_loc is None:
+            jpeg_loc = detected_loc
+        if orientation is None:
+            orientation = detected_orient
+
     raw_bytes = extract_preview_bytes(path, jpeg_loc=jpeg_loc)
     with Image.open(io.BytesIO(raw_bytes)) as im:
+        inner_orient = im.getexif().get(274)
         oriented = ImageOps.exif_transpose(im).convert("RGB")
+        if inner_orient is None and orientation in _ORIENT_TRANSPOSE:
+            oriented = oriented.transpose(_ORIENT_TRANSPOSE[orientation])
 
     if cached_jpeg is not None:
         tmp = cached_jpeg.with_suffix(".tmp")

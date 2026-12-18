@@ -147,8 +147,10 @@ def analyze_image(
     blur_threshold: float = 82.0,
 ) -> PhotoMetrics:
     """Analyze a single RAW or JPEG image for sharpness, person/face focus, and dHash."""
-    timestamp, af_point, jpeg_loc = read_exif_and_preview_loc(path)
-    img: Image.Image = load_oriented_preview(path, cache_dir=cache_dir, jpeg_loc=jpeg_loc)
+    timestamp, af_point, jpeg_loc, orientation = read_exif_and_preview_loc(path)
+    img: Image.Image = load_oriented_preview(
+        path, cache_dir=cache_dir, jpeg_loc=jpeg_loc, orientation=orientation
+    )
     orig_w, orig_h = img.size
 
     max_edge = max(orig_w, orig_h)
