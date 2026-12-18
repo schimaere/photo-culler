@@ -20,6 +20,13 @@ from PIL import Image
 from pydantic import BaseModel
 
 from app.analyzer import analyze_image, group_and_suggest, split_burst_items
+from app.importer import (
+    DEFAULT_VIDEOS_ROOT,
+    browse_for_folder,
+    detect_import_sources,
+    execute_import_selections,
+    scan_import_source,
+)
 from app.preview import (
     SUPPORTED_EXTS,
     get_preview_cache_dir,
@@ -46,6 +53,17 @@ _scan_state: dict[str, Any] = {
     "current_file": "",
     "error": "",
     "items": [],
+}
+
+_import_lock = threading.Lock()
+_import_state: dict[str, Any] = {
+    "status": "idle",  # idle | copying | done | error
+    "total": 0,
+    "done": 0,
+    "current_file": "",
+    "error": "",
+    "result": None,
+    "scanned_groups": {},
 }
 
 
@@ -88,6 +106,34 @@ class FolderDoneRequest(BaseModel):
 
 class ExportRequest(BaseModel):
     folder: str
+
+
+class BrowseRequest(BaseModel):
+    initial_dir: Optional[str] = None
+    title: str = "Quellordner / SD-Karte wählen"
+
+
+class ImportScanRequest(BaseModel):
+    source: str
+    pictures_root: Optional[str] = None
+    videos_root: Optional[str] = None
+    max_day_gap: int = 2
+
+
+class ImportGroupChoice(BaseModel):
+    group_id: str
+    year: str
+    folder_name: str
+    video_folder_name: Optional[str] = None
+
+
+class ImportExecuteRequest(BaseModel):
+    groups: list[ImportGroupChoice]
+    pictures_root: Optional[str] = None
+    videos_root: Optional[str] = None
+    split_videos: bool = True
+    capture_one_mode: bool = True
+    skip_imported: bool = True
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -466,6 +512,144 @@ def move_rejected(req: ExportRequest) -> dict[str, Any]:
         _scan_state["items"] = remaining
     _save_state_to_cache(folder, remaining)
     return {"ok": True, "moved": moved, "trash_dir": str(trash_dir)}
+
+
+@app.get("/api/import/sources")
+def get_import_sources() -> dict[str, Any]:
+    exclude = {DEFAULT_PICTURES_ROOT.drive, DEFAULT_VIDEOS_ROOT.drive}
+    return {
+        "sources": detect_import_sources(exclude_drives=exclude),
+        "pictures_root": str(DEFAULT_PICTURES_ROOT),
+        "videos_root": str(DEFAULT_VIDEOS_ROOT),
+    }
+
+
+@app.post("/api/import/browse")
+def import_browse_folder(req: BrowseRequest) -> dict[str, Any]:
+    chosen = browse_for_folder(initial_dir=req.initial_dir, title=req.title)
+    return {"path": chosen}
+
+
+@app.post("/api/import/scan-source")
+def import_scan_source(req: ImportScanRequest) -> dict[str, Any]:
+    pic_root = Path(req.pictures_root) if req.pictures_root else DEFAULT_PICTURES_ROOT
+    vid_root = Path(req.videos_root) if req.videos_root else DEFAULT_VIDEOS_ROOT
+    try:
+        scanned = scan_import_source(
+            Path(req.source),
+            pictures_root=pic_root,
+            videos_root=vid_root,
+            max_day_gap=max(0, min(14, req.max_day_gap)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    groups_map = {g["group_id"]: g for g in scanned["groups"]}
+    with _import_lock:
+        _import_state["scanned_groups"] = groups_map
+
+    summary_groups = [
+        {k: v for k, v in g.items() if k != "files"} for g in scanned["groups"]
+    ]
+    return {
+        "source": scanned["source"],
+        "total_files": scanned["total_files"],
+        "groups": summary_groups,
+    }
+
+
+def _run_import_worker(
+    selections: list[dict[str, Any]],
+    pictures_root: Path,
+    videos_root: Path,
+    split_videos: bool,
+    capture_one_mode: bool,
+    skip_imported: bool,
+) -> None:
+    try:
+        def _progress(done: int, total: int, cur_name: str) -> None:
+            with _import_lock:
+                _import_state["done"] = done
+                _import_state["total"] = total
+                _import_state["current_file"] = cur_name
+
+        res = execute_import_selections(
+            selections=selections,
+            pictures_root=pictures_root,
+            videos_root=videos_root,
+            split_videos=split_videos,
+            capture_one_mode=capture_one_mode,
+            skip_imported=skip_imported,
+            on_progress=_progress,
+        )
+        with _import_lock:
+            _import_state["result"] = res
+            _import_state["status"] = "done"
+    except Exception as exc:
+        with _import_lock:
+            _import_state["status"] = "error"
+            _import_state["error"] = str(exc)
+
+
+@app.post("/api/import/execute")
+def import_execute(req: ImportExecuteRequest) -> dict[str, Any]:
+    if not req.groups:
+        raise HTTPException(status_code=400, detail="Keine Tagesgruppen zum Import ausgewählt.")
+    pic_root = Path(req.pictures_root) if req.pictures_root else DEFAULT_PICTURES_ROOT
+    vid_root = Path(req.videos_root) if req.videos_root else DEFAULT_VIDEOS_ROOT
+
+    with _import_lock:
+        if _import_state["status"] == "copying":
+            raise HTTPException(status_code=409, detail="Ein Import läuft bereits.")
+        scanned_map = _import_state.get("scanned_groups") or {}
+        selections: list[dict[str, Any]] = []
+        for choice in req.groups:
+            src_group = scanned_map.get(choice.group_id)
+            if not src_group:
+                raise HTTPException(status_code=400, detail=f"Gruppe nicht gefunden: {choice.group_id}")
+            selections.append(
+                {
+                    "group_id": choice.group_id,
+                    "start_date": src_group["start_date"],
+                    "year": choice.year,
+                    "folder_name": choice.folder_name,
+                    "video_folder_name": choice.video_folder_name or choice.folder_name,
+                    "files": src_group["files"],
+                }
+            )
+        _import_state["status"] = "copying"
+        _import_state["total"] = 0
+        _import_state["done"] = 0
+        _import_state["current_file"] = ""
+        _import_state["error"] = ""
+        _import_state["result"] = None
+
+    threading.Thread(
+        target=_run_import_worker,
+        args=(
+            selections,
+            pic_root,
+            vid_root,
+            req.split_videos,
+            req.capture_one_mode,
+            req.skip_imported,
+        ),
+        daemon=True,
+    ).start()
+    return {"started": True}
+
+
+@app.get("/api/import/status")
+def get_import_status() -> dict[str, Any]:
+    with _import_lock:
+        return {
+            "status": _import_state["status"],
+            "total": _import_state["total"],
+            "done": _import_state["done"],
+            "current_file": _import_state["current_file"],
+            "error": _import_state["error"],
+            "result": _import_state["result"],
+        }
 
 
 @app.get("/api/exif")

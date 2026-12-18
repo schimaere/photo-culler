@@ -454,6 +454,77 @@
       max-width: 440px;
       z-index: 50;
     }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.72);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 100;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      width: min(880px, 96vw);
+      max-height: 88vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+    }
+    .modal-head {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .modal-body {
+      padding: 14px 16px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .modal-foot {
+      padding: 12px 16px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      justify-content: flex-end;
+      background: #181b20;
+    }
+    .import-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .import-group-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .import-group-card.imported {
+      opacity: 0.72;
+      border-color: #24573a;
+    }
+    .import-group-fields {
+      display: grid;
+      grid-template-columns: 76px 1fr 1fr;
+      gap: 8px;
+      align-items: center;
+    }
   </style>
 </head>
 <body>
@@ -477,6 +548,7 @@
     </label>
     <button class="primary" id="scanBtn">Scannen</button>
     <button id="rescanBtn" title="Cache ignorieren und neu analysieren">Neu scannen</button>
+    <button class="success" id="openImportBtn" title="Fotos &amp; Videos von SD-Karte oder Ordner importieren">+ Import</button>
   </header>
 
   <div class="progress-wrap" id="progressWrap">
@@ -533,6 +605,67 @@
 
   <div class="toast" id="toast"></div>
 
+  <div class="modal-backdrop" id="importModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <b>Fotos &amp; Videos importieren (Kopieren)</b>
+        <button id="closeImportBtn">Schließen</button>
+      </div>
+      <div class="modal-body">
+        <div class="import-row">
+          <select id="importSourceSelect" style="min-width:210px;" title="Erkannte SD-Karten / Kameras"></select>
+          <input id="importSourceInput" type="text" placeholder="Quellordner oder Laufwerk (z. B. F:\)" />
+          <button id="importBrowseBtn">Ordner wählen…</button>
+          <button class="primary" id="importCheckBtn">Prüfen</button>
+        </div>
+
+        <div class="import-row" style="font-size:12px;color:var(--muted);">
+          <label title="Tage bis zu diesem Abstand werden zu einer gemeinsamen Session zusammengefasst">
+            Max. Tage-Abstand:
+            <input id="importDayGap" type="number" value="2" min="0" max="14" style="width:54px;" />
+          </label>
+          <label style="display:flex;align-items:center;gap:4px;">
+            <input id="importSkipDupChk" type="checkbox" checked />
+            Bereits importierte überspringen
+          </label>
+          <label style="display:flex;align-items:center;gap:4px;">
+            <input id="importSplitVidChk" type="checkbox" checked />
+            Videos trennen
+          </label>
+          <label style="display:flex;align-items:center;gap:4px;" title="Erstellt Unterordner Bearbeitet und zeigt Capture One Import-Hinweise">
+            <input id="importC1ModeChk" type="checkbox" checked />
+            Capture One Modus
+          </label>
+          <label style="display:flex;align-items:center;gap:4px;">
+            <input id="importAutoScanChk" type="checkbox" checked />
+            Danach direkt scannen
+          </label>
+        </div>
+
+        <div class="import-row" style="font-size:12px;color:var(--muted);">
+          <span style="white-space:nowrap;">Ziel Fotos:</span>
+          <input id="importPicsRoot" type="text" style="min-width:170px;" />
+          <span style="white-space:nowrap;">Ziel Videos:</span>
+          <input id="importVideosRoot" type="text" style="min-width:170px;" />
+        </div>
+
+        <div id="importGroupsWrap" style="display:flex;flex-direction:column;gap:8px;">
+          <div class="stats">Wähle eine SD-Karte oder einen Quellordner…</div>
+        </div>
+
+        <div class="progress-wrap" id="importProgressWrap" style="border:1px solid var(--border);border-radius:6px;">
+          <span id="importProgressText">Kopiere…</span>
+          <div class="progress-bar"><div class="progress-fill" id="importProgressFill"></div></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span class="stats" id="importSummaryText" style="margin-right:auto;"></span>
+        <button id="cancelImportBtn">Abbrechen</button>
+        <button class="primary" id="startImportBtn" disabled>Ausgewählte kopieren</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     const state = {
       folder: "",
@@ -548,6 +681,9 @@
       customFocus: null,
       lastContextKey: "",
       pollTimer: null,
+      captureOneMode: localStorage.getItem("photo_culler_c1_mode") !== "0",
+      importGroups: [],
+      importPollTimer: null,
     };
 
     const $ = (id) => document.getElementById(id);
@@ -1277,6 +1413,13 @@
       };
     });
 
+    function applyCaptureOneModeUi() {
+      const c1 = !!state.captureOneMode;
+      $("importC1ModeChk").checked = c1;
+      $("exportXmpBtn").textContent = c1 ? "XMP für Capture One schreiben" : "XMP-Bewertungen schreiben";
+      $("captureOneHint").style.display = c1 ? "inline" : "none";
+    }
+
     $("exportXmpBtn").onclick = async () => {
       const res = await fetch("/api/export-xmp", {
         method: "POST",
@@ -1286,7 +1429,8 @@
       const data = await res.json();
       state.xmpExported = true;
       loadFolders();
-      showToast(`${data.written} XMP-Dateien geschrieben. In Capture One: Ctrl+A → Image → Load Metadata`);
+      const hint = state.captureOneMode ? " In Capture One: Ctrl+A → Image → Load Metadata" : "";
+      showToast(`${data.written} XMP-Dateien geschrieben.${hint}`);
     };
 
     $("moveRejectedBtn").onclick = async () => {
@@ -1303,6 +1447,10 @@
     };
 
     document.addEventListener("keydown", (e) => {
+      if ($("importModal").classList.contains("open")) {
+        if (e.key === "Escape") $("importModal").classList.remove("open");
+        return;
+      }
       if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
       const list = filteredItems();
       if (!list.length) return;
@@ -1384,7 +1532,258 @@
       } catch (_) {}
     }
 
+    function renderImportGroups() {
+      const wrap = $("importGroupsWrap");
+      const groups = state.importGroups || [];
+      if (!groups.length) {
+        wrap.innerHTML = `<div class="stats">Keine Fotos oder Videos im gewählten Quellordner gefunden.</div>`;
+        $("startImportBtn").disabled = true;
+        $("importSummaryText").textContent = "";
+        return;
+      }
+      wrap.innerHTML = "";
+      const splitVids = $("importSplitVidChk").checked;
+      const skipDup = $("importSkipDupChk").checked;
+      for (const g of groups) {
+        const card = document.createElement("div");
+        card.className = "import-group-card" + (g.all_imported ? " imported" : "");
+        const dateLabel = g.start_date === g.end_date ? g.start_date : `${g.start_date} – ${g.end_date}`;
+        const mb = (g.total_bytes / (1024 * 1024)).toFixed(0);
+        const dupTotal = g.imported_photo_count + g.imported_video_count;
+        const newTotal = g.new_photo_count + g.new_video_count;
+        const defaultChecked = !g.all_imported;
+        if (g._checked === undefined) g._checked = defaultChecked;
+        if (g._year === undefined) g._year = g.year;
+        if (g._folderName === undefined) g._folderName = g.suggested_name;
+        if (g._videoName === undefined) g._videoName = g.suggested_name;
+
+        card.innerHTML = `
+          <div class="import-row" style="justify-content:space-between;">
+            <label style="display:flex;align-items:center;gap:8px;font-weight:600;font-size:13px;cursor:pointer;">
+              <input type="checkbox" data-imp-chk ${g._checked ? "checked" : ""} />
+              <span>${dateLabel}</span>
+            </label>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <span class="badge">${g.photo_count} Fotos${g.video_count ? ` · ${g.video_count} Videos` : ""} · ${mb} MB</span>
+              ${dupTotal > 0 ? `<span class="badge ${g.all_imported ? 'green' : 'yellow'}">${g.all_imported ? '✓ Bereits komplett importiert' : `${newTotal} neu · ${dupTotal} bereits da`}</span>` : `<span class="badge green">${newTotal} neu</span>`}
+              ${g.matched_folder ? `<span class="stats" title="Gefunden in ${g.matched_folder}">(${g.matched_folder.split('\\').pop()})</span>` : ''}
+            </div>
+          </div>
+          <div class="import-group-fields">
+            <input type="text" data-imp-year value="${g._year}" placeholder="Jahr" title="Ziel-Jahr (z. B. 2026)" style="min-width:0;width:100%;" />
+            <input type="text" data-imp-folder value="${g._folderName}" placeholder="z. B. ${g.start_date.slice(0, 7)} Eventname" title="Foto-Projektordner" style="min-width:0;width:100%;" />
+            <input type="text" data-imp-video value="${g._videoName}" placeholder="Video-Ordner" title="Video-Ordner unter Ziel Videos" style="min-width:0;width:100%;${splitVids ? '' : 'opacity:0.4;'}" ${splitVids ? '' : 'disabled'} />
+          </div>
+        `;
+        const chk = card.querySelector("[data-imp-chk]");
+        const yearInp = card.querySelector("[data-imp-year]");
+        const folderInp = card.querySelector("[data-imp-folder]");
+        const vidInp = card.querySelector("[data-imp-video]");
+        chk.onchange = () => { g._checked = chk.checked; updateImportSummary(); };
+        yearInp.oninput = () => { g._year = yearInp.value; };
+        folderInp.oninput = () => {
+          const prev = g._folderName;
+          g._folderName = folderInp.value;
+          if (g._videoName === prev) {
+            g._videoName = folderInp.value;
+            vidInp.value = folderInp.value;
+          }
+        };
+        vidInp.oninput = () => { g._videoName = vidInp.value; };
+        wrap.appendChild(card);
+      }
+      updateImportSummary();
+    }
+
+    function updateImportSummary() {
+      const skipDup = $("importSkipDupChk").checked;
+      const checked = (state.importGroups || []).filter((g) => g._checked);
+      let photos = 0;
+      let videos = 0;
+      for (const g of checked) {
+        photos += skipDup ? g.new_photo_count : g.photo_count;
+        videos += skipDup ? g.new_video_count : g.video_count;
+      }
+      const total = photos + videos;
+      $("startImportBtn").disabled = checked.length === 0 || total === 0;
+      $("importSummaryText").textContent = checked.length
+        ? `${checked.length} Gruppe(n): ${photos} Fotos${videos ? ` · ${videos} Videos` : ""} werden kopiert`
+        : "Keine Gruppe ausgewählt";
+    }
+
+    async function checkImportSource(srcOverride = null) {
+      const source = (srcOverride || $("importSourceInput").value || "").trim();
+      if (!source) return;
+      $("importSourceInput").value = source;
+      $("importGroupsWrap").innerHTML = `<div class="stats">Analysiere Quelle &amp; prüfe auf bereits importierte Dateien…</div>`;
+      $("startImportBtn").disabled = true;
+      const res = await fetch("/api/import/scan-source", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source,
+          pictures_root: $("importPicsRoot").value.trim() || null,
+          videos_root: $("importVideosRoot").value.trim() || null,
+          max_day_gap: Number($("importDayGap").value) || 2,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        $("importGroupsWrap").innerHTML = `<div class="stats" style="color:var(--red);">Fehler: ${err.detail || res.statusText}</div>`;
+        return;
+      }
+      const data = await res.json();
+      state.importGroups = data.groups || [];
+      renderImportGroups();
+    }
+
+    async function browseImportSource() {
+      const init = $("importSourceInput").value.trim() || null;
+      const res = await fetch("/api/import/browse", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ initial_dir: init, title: "SD-Karte oder Quellordner wählen" }),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.path) {
+        $("importSourceSelect").value = "";
+        await checkImportSource(data.path);
+      }
+    }
+
+    async function openImportModal() {
+      $("importModal").classList.add("open");
+      $("importProgressWrap").classList.remove("visible");
+      $("importGroupsWrap").innerHTML = `<div class="stats">Suche angeschlossene SD-Karten / Kameras…</div>`;
+      $("startImportBtn").disabled = true;
+
+      const res = await fetch("/api/import/sources");
+      const data = await res.json();
+      const savedPics = localStorage.getItem("photo_culler_pics_root");
+      const savedVids = localStorage.getItem("photo_culler_videos_root");
+      $("importPicsRoot").value = savedPics || data.pictures_root || "";
+      $("importVideosRoot").value = savedVids || data.videos_root || "";
+      $("importC1ModeChk").checked = state.captureOneMode;
+
+      const sel = $("importSourceSelect");
+      sel.innerHTML = `<option value="">Quelle wählen…</option>`;
+      for (const s of data.sources || []) {
+        const opt = document.createElement("option");
+        opt.value = s.path;
+        opt.textContent = s.label + (s.has_dcim ? " · DCIM" : "");
+        sel.appendChild(opt);
+      }
+      if ((data.sources || []).length > 0) {
+        sel.value = data.sources[0].path;
+        await checkImportSource(data.sources[0].path);
+      } else {
+        $("importGroupsWrap").innerHTML = `<div class="stats">Keine SD-Karte automatisch gefunden – wähle einen Quellordner…</div>`;
+        await browseImportSource();
+      }
+    }
+
+    async function startImportCopy() {
+      const checked = (state.importGroups || []).filter((g) => g._checked);
+      if (!checked.length) return;
+      const picsRoot = $("importPicsRoot").value.trim();
+      const vidsRoot = $("importVideosRoot").value.trim();
+      if (picsRoot) localStorage.setItem("photo_culler_pics_root", picsRoot);
+      if (vidsRoot) localStorage.setItem("photo_culler_videos_root", vidsRoot);
+
+      const choices = checked.map((g) => {
+        const trimmedName = (g._folderName || "").trim();
+        const fallback = `${g.start_date.slice(0, 7)} Import`;
+        const folderName = (!trimmedName || trimmedName === g.start_date.slice(0, 7)) ? fallback : trimmedName;
+        const vidTrimmed = (g._videoName || "").trim();
+        const videoName = (!vidTrimmed || vidTrimmed === g.start_date.slice(0, 7)) ? folderName : vidTrimmed;
+        return {
+          group_id: g.group_id,
+          year: (g._year || g.year || "").trim(),
+          folder_name: folderName,
+          video_folder_name: videoName,
+        };
+      });
+
+      $("startImportBtn").disabled = true;
+      $("importProgressWrap").classList.add("visible");
+      $("importProgressText").textContent = "Starte Kopiervorgang…";
+      $("importProgressFill").style.width = "0%";
+
+      const res = await fetch("/api/import/execute", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          groups: choices,
+          pictures_root: picsRoot || null,
+          videos_root: vidsRoot || null,
+          split_videos: $("importSplitVidChk").checked,
+          capture_one_mode: $("importC1ModeChk").checked,
+          skip_imported: $("importSkipDupChk").checked,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        $("importProgressWrap").classList.remove("visible");
+        $("startImportBtn").disabled = false;
+        showToast("Import-Fehler: " + (err.detail || res.statusText));
+        return;
+      }
+      clearInterval(state.importPollTimer);
+      state.importPollTimer = setInterval(pollImportStatus, 250);
+    }
+
+    async function pollImportStatus() {
+      const res = await fetch("/api/import/status");
+      const data = await res.json();
+      const pct = data.total > 0 ? Math.round((data.done / data.total) * 100) : 0;
+      const curName = data.current_file ? ` — ${data.current_file}` : "";
+      $("importProgressText").textContent = `Kopiere ${data.done} / ${data.total} (${pct}%)${curName}`;
+      $("importProgressFill").style.width = `${pct}%`;
+
+      if (data.status === "done") {
+        clearInterval(state.importPollTimer);
+        $("importProgressWrap").classList.remove("visible");
+        $("importModal").classList.remove("open");
+        const r = data.result || {};
+        const c1Hint = state.captureOneMode ? " · Für Capture One: Import in den Catalog." : "";
+        showToast(`Import fertig: ${r.copied_photos || 0} Fotos, ${r.copied_videos || 0} Videos kopiert (${r.skipped || 0} übersprungen).${c1Hint}`);
+        await loadFolders();
+        const firstFolder = (r.photo_folders || [])[0];
+        if (firstFolder) {
+          $("folderInput").value = firstFolder;
+          $("folderSelect").value = firstFolder;
+          state.folder = firstFolder;
+          if ($("importAutoScanChk").checked) {
+            await startScan(false);
+          }
+        }
+      } else if (data.status === "error") {
+        clearInterval(state.importPollTimer);
+        $("importProgressWrap").classList.remove("visible");
+        $("startImportBtn").disabled = false;
+        showToast("Fehler beim Import: " + data.error);
+      }
+    }
+
+    $("openImportBtn").onclick = openImportModal;
+    $("closeImportBtn").onclick = () => $("importModal").classList.remove("open");
+    $("cancelImportBtn").onclick = () => $("importModal").classList.remove("open");
+    $("importSourceSelect").onchange = (e) => { if (e.target.value) checkImportSource(e.target.value); };
+    $("importBrowseBtn").onclick = browseImportSource;
+    $("importCheckBtn").onclick = () => checkImportSource();
+    $("importDayGap").onchange = () => checkImportSource();
+    $("importSkipDupChk").onchange = updateImportSummary;
+    $("importSplitVidChk").onchange = renderImportGroups;
+    $("importC1ModeChk").onchange = (e) => {
+      state.captureOneMode = !!e.target.checked;
+      localStorage.setItem("photo_culler_c1_mode", state.captureOneMode ? "1" : "0");
+      applyCaptureOneModeUi();
+    };
+    $("startImportBtn").onclick = startImportCopy;
+
     (async () => {
+      applyCaptureOneModeUi();
       await loadFolders();
       await restoreActiveScan();
     })();
