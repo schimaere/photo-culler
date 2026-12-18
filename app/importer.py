@@ -16,6 +16,7 @@ from typing import Any, Callable, Optional
 
 import exifread
 
+from app.paths import get_videos_root, is_frozen
 from app.preview import SUPPORTED_EXTS
 
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".mts", ".m2ts", ".avi"}
@@ -29,7 +30,7 @@ IGNORED_INDEX_DIRS = {
     "system volume information",
     "$recycle.bin",
 }
-DEFAULT_VIDEOS_ROOT = Path(os.environ.get("PHOTO_CULLER_VIDEOS_ROOT", r"E:\Videos"))
+DEFAULT_VIDEOS_ROOT = get_videos_root()
 
 
 def _get_volume_label(root_path: str) -> str:
@@ -97,22 +98,15 @@ def browse_for_folder(
     initial_dir: Optional[str] = None,
     title: str = "Quellordner / SD-Karte wählen",
 ) -> Optional[str]:
-    """Open a native Windows folder browser dialog via an isolated tkinter subprocess."""
-    script = (
-        "import sys, tkinter as tk\n"
-        "from tkinter import filedialog\n"
-        "root = tk.Tk()\n"
-        "root.withdraw()\n"
-        "root.attributes('-topmost', True)\n"
-        "init_dir = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else None\n"
-        "title = sys.argv[2] if len(sys.argv) > 2 else 'Ordner wählen'\n"
-        "chosen = filedialog.askdirectory(initialdir=init_dir, title=title, mustexist=True)\n"
-        "print(chosen or '')\n"
-    )
+    """Open a native Windows folder browser dialog via an isolated subprocess."""
     init_arg = initial_dir if initial_dir and Path(initial_dir).is_dir() else ""
+    if is_frozen():
+        cmd = [sys.executable, "--browse-folder", init_arg, title]
+    else:
+        cmd = [sys.executable, "-m", "app.main", "--browse-folder", init_arg, title]
     try:
         proc = subprocess.run(
-            [sys.executable, "-c", script, init_arg, title],
+            cmd,
             capture_output=True,
             text=True,
             timeout=300,

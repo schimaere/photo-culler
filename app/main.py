@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import io
 import json
+import multiprocessing
 import os
 import shutil
+import sys
 import threading
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -21,11 +23,17 @@ from pydantic import BaseModel
 
 from app.analyzer import analyze_image, group_and_suggest, split_burst_items
 from app.importer import (
-    DEFAULT_VIDEOS_ROOT,
     browse_for_folder,
     detect_import_sources,
     execute_import_selections,
     scan_import_source,
+)
+from app.paths import (
+    APP_STATIC_DIR,
+    CACHE_BASE as DEFAULT_CACHE_BASE,
+    get_pictures_root,
+    get_videos_root,
+    save_config,
 )
 from app.preview import (
     SUPPORTED_EXTS,
@@ -37,10 +45,8 @@ from app.preview import (
 from app.vision import ensure_models
 from app.xmp import read_xmp_decision, sidecar_path_for, write_xmp_decision
 
-APP_ROOT = Path(__file__).resolve().parent
-PROJECT_ROOT = APP_ROOT.parent
-CACHE_BASE = PROJECT_ROOT / ".culler_cache"
-DEFAULT_PICTURES_ROOT = Path(os.environ.get("PHOTO_CULLER_ROOT", r"E:\Bilder"))
+CACHE_BASE = DEFAULT_CACHE_BASE
+DEFAULT_PICTURES_ROOT = get_pictures_root()
 
 app = FastAPI(title="Photo Culler")
 
@@ -138,7 +144,7 @@ class ImportExecuteRequest(BaseModel):
 
 @app.get("/", response_class=HTMLResponse)
 def index() -> FileResponse:
-    return FileResponse(APP_ROOT / "static" / "index.html")
+    return FileResponse(APP_STATIC_DIR / "index.html")
 
 
 def _load_folder_meta(folder: Path) -> dict[str, Any]:
@@ -190,35 +196,54 @@ def _summarize_cached_state(folder: Path) -> dict[str, int]:
 
 @app.get("/api/folders")
 def list_folders() -> dict[str, Any]:
-    """List candidate project folders under E:\\Bilder\\2021..2026."""
+    """List candidate project folders under the configured pictures root."""
+    pics_root = get_pictures_root()
     results: list[dict[str, Any]] = []
-    if not DEFAULT_PICTURES_ROOT.is_dir():
-        return {"root": str(DEFAULT_PICTURES_ROOT), "folders": results}
+    if not pics_root.is_dir():
+        return {"root": str(pics_root), "folders": results}
 
-    for year_dir in sorted(DEFAULT_PICTURES_ROOT.iterdir(), reverse=True):
-        if not year_dir.is_dir() or not year_dir.name.isdigit():
+    for entry in sorted(pics_root.iterdir(), reverse=True):
+        if not entry.is_dir() or entry.name.startswith("."):
             continue
-        if int(year_dir.name) < 2020:
-            continue
-        for proj_dir in sorted(year_dir.iterdir()):
-            if not proj_dir.is_dir():
-                continue
-            bear = proj_dir / "Bearbeitet"
+        if entry.name.isdigit() and int(entry.name) >= 2020:
+            for proj_dir in sorted(entry.iterdir()):
+                if not proj_dir.is_dir() or proj_dir.name.startswith("."):
+                    continue
+                bear = proj_dir / "Bearbeitet"
+                is_open = bear.is_dir() and not any(bear.iterdir())
+                meta = _load_folder_meta(proj_dir)
+                summary = _summarize_cached_state(proj_dir)
+                results.append(
+                    {
+                        "path": str(proj_dir),
+                        "year": entry.name,
+                        "name": proj_dir.name,
+                        "is_open": is_open,
+                        "folder_done": meta["folder_done"],
+                        "xmp_exported": meta["xmp_exported"],
+                        **summary,
+                    }
+                )
+        elif not entry.name.isdigit():
+            bear = entry / "Bearbeitet"
             is_open = bear.is_dir() and not any(bear.iterdir())
-            meta = _load_folder_meta(proj_dir)
-            summary = _summarize_cached_state(proj_dir)
-            results.append(
-                {
-                    "path": str(proj_dir),
-                    "year": year_dir.name,
-                    "name": proj_dir.name,
-                    "is_open": is_open,
-                    "folder_done": meta["folder_done"],
-                    "xmp_exported": meta["xmp_exported"],
-                    **summary,
-                }
-            )
-    return {"root": str(DEFAULT_PICTURES_ROOT), "folders": results}
+            meta = _load_folder_meta(entry)
+            summary = _summarize_cached_state(entry)
+            if summary["scanned_count"] > 0 or is_open or any(
+                f.is_file() and f.suffix.lower() in SUPPORTED_EXTS for f in entry.iterdir()
+            ):
+                results.append(
+                    {
+                        "path": str(entry),
+                        "year": "",
+                        "name": entry.name,
+                        "is_open": is_open,
+                        "folder_done": meta["folder_done"],
+                        "xmp_exported": meta["xmp_exported"],
+                        **summary,
+                    }
+                )
+    return {"root": str(pics_root), "folders": results}
 
 
 def _save_state_to_cache(folder: Path, items: list[dict[str, Any]]) -> None:
@@ -516,11 +541,13 @@ def move_rejected(req: ExportRequest) -> dict[str, Any]:
 
 @app.get("/api/import/sources")
 def get_import_sources() -> dict[str, Any]:
-    exclude = {DEFAULT_PICTURES_ROOT.drive, DEFAULT_VIDEOS_ROOT.drive}
+    pics_root = get_pictures_root()
+    vids_root = get_videos_root()
+    exclude = {pics_root.drive, vids_root.drive}
     return {
         "sources": detect_import_sources(exclude_drives=exclude),
-        "pictures_root": str(DEFAULT_PICTURES_ROOT),
-        "videos_root": str(DEFAULT_VIDEOS_ROOT),
+        "pictures_root": str(pics_root),
+        "videos_root": str(vids_root),
     }
 
 
@@ -532,8 +559,8 @@ def import_browse_folder(req: BrowseRequest) -> dict[str, Any]:
 
 @app.post("/api/import/scan-source")
 def import_scan_source(req: ImportScanRequest) -> dict[str, Any]:
-    pic_root = Path(req.pictures_root) if req.pictures_root else DEFAULT_PICTURES_ROOT
-    vid_root = Path(req.videos_root) if req.videos_root else DEFAULT_VIDEOS_ROOT
+    pic_root = Path(req.pictures_root) if req.pictures_root else get_pictures_root()
+    vid_root = Path(req.videos_root) if req.videos_root else get_videos_root()
     try:
         scanned = scan_import_source(
             Path(req.source),
@@ -595,8 +622,15 @@ def _run_import_worker(
 def import_execute(req: ImportExecuteRequest) -> dict[str, Any]:
     if not req.groups:
         raise HTTPException(status_code=400, detail="Keine Tagesgruppen zum Import ausgewählt.")
-    pic_root = Path(req.pictures_root) if req.pictures_root else DEFAULT_PICTURES_ROOT
-    vid_root = Path(req.videos_root) if req.videos_root else DEFAULT_VIDEOS_ROOT
+    pic_root = Path(req.pictures_root) if req.pictures_root else get_pictures_root()
+    vid_root = Path(req.videos_root) if req.videos_root else get_videos_root()
+    if req.pictures_root or req.videos_root:
+        updates: dict[str, Any] = {}
+        if req.pictures_root:
+            updates["pictures_root"] = str(pic_root)
+        if req.videos_root:
+            updates["videos_root"] = str(vid_root)
+        save_config(updates)
 
     with _import_lock:
         if _import_state["status"] == "copying":
@@ -719,10 +753,29 @@ def get_focus_crop(
     return Response(content=buf.getvalue(), media_type="image/jpeg")
 
 
+def _run_browse_dialog_cli() -> None:
+    import tkinter as tk
+    from tkinter import filedialog
+
+    init_dir = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
+    title = sys.argv[3] if len(sys.argv) > 3 else "Ordner wählen"
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+    chosen = filedialog.askdirectory(initialdir=init_dir, title=title, mustexist=True)
+    print(chosen or "")
+
+
 def main() -> None:
-    url = "http://127.0.0.1:8765"
-    threading.Timer(1.0, lambda: webbrowser.open(url)).start()
-    uvicorn.run(app, host="127.0.0.1", port=8765, log_level="warning")
+    multiprocessing.freeze_support()
+    if len(sys.argv) > 1 and sys.argv[1] == "--browse-folder":
+        _run_browse_dialog_cli()
+        return
+    port = int(os.environ.get("PHOTO_CULLER_PORT", "8765"))
+    if "--no-browser" not in sys.argv:
+        url = f"http://127.0.0.1:{port}"
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
 
 
 if __name__ == "__main__":

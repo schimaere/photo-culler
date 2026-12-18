@@ -11,7 +11,9 @@ from typing import Optional
 import cv2
 import numpy as np
 
-MODELS_DIR = Path(__file__).resolve().parent.parent / ".culler_models"
+from app.paths import get_models_dir
+
+MODELS_DIR = get_models_dir()
 YUNET_PATH = MODELS_DIR / "face_detection_yunet_2023mar.onnx"
 YOLO_POSE_PATH = MODELS_DIR / "yolov8n-pose.onnx"
 YOLO_OBJ_PATH = MODELS_DIR / "yolov8n.onnx"

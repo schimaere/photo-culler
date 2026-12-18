@@ -11,6 +11,8 @@ build/
 # Local cache, models & runtime
 .culler_cache/
 .culler_models/
+config.json
+*.spec
 *.log
 
 # OS / IDE

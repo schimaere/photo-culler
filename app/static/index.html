@@ -530,10 +530,11 @@
 <body>
   <header>
     <span class="brand">Photo Culler</span>
-    <select id="folderSelect" title="Offene Ordner aus E:\Bilder">
-      <option value="">Offenen Ordner wählen…</option>
+    <select id="folderSelect" title="Projekte im Bilder-Ordner">
+      <option value="">Projektordner wählen…</option>
     </select>
-    <input id="folderInput" type="text" placeholder="Oder Pfad eingeben, z. B. E:\Bilder\2025\2025-03 Arco" />
+    <input id="folderInput" type="text" placeholder="Oder Ordnerpfad eingeben / über Ordner… wählen" />
+    <button id="browseFolderBtn" title="Beliebigen Bilder-Ordner im Explorer wählen">Ordner…</button>
     <label style="font-size:12px;color:var(--muted)" title="Unterhalb dieses Werts wird ein Bild als unscharf markiert (bei Nachtfotos automatisch toleranter)">
       Unschärfe:
       <input id="blurThreshold" type="number" value="82" min="20" max="250" style="width:58px" />
@@ -701,7 +702,7 @@
       const res = await fetch("/api/folders");
       const data = await res.json();
       const sel = $("folderSelect");
-      sel.innerHTML = `<option value="">Offenen Ordner wählen…</option>`;
+      sel.innerHTML = `<option value="">Projektordner wählen…</option>`;
       const openOnly = data.folders.filter((f) => f.is_open);
       const rest = data.folders.filter((f) => !f.is_open);
       const formatLabel = (f) => {
@@ -711,7 +712,8 @@
         else if (f.folder_done) details.push("Erledigt");
         if (f.bursts_total > 0) details.push(`${f.bursts_done}/${f.bursts_total} Serien`);
         else if (f.scanned_count > 0) details.push(`${f.scanned_count} Bilder`);
-        return `${prefix}${f.year} / ${f.name}${details.length ? ` (${details.join(" · ")})` : ""}`;
+        const baseName = f.year ? `${f.year} / ${f.name}` : f.name;
+        return `${prefix}${baseName}${details.length ? ` (${details.join(" · ")})` : ""}`;
       };
       const addGroup = (label, list) => {
         if (!list.length) return;
@@ -730,8 +732,7 @@
       if (prevVal) sel.value = prevVal;
     }
 
-    $("folderSelect").addEventListener("change", async (e) => {
-      const folder = e.target.value;
+    async function selectFolderPath(folder) {
       if (!folder) return;
       $("folderInput").value = folder;
       state.folder = folder;
@@ -761,7 +762,26 @@
           `;
         }
       } catch (_) {}
+    }
+
+    $("folderSelect").addEventListener("change", async (e) => {
+      await selectFolderPath(e.target.value);
     });
+
+    $("browseFolderBtn").onclick = async () => {
+      const init = $("folderInput").value.trim() || null;
+      const res = await fetch("/api/import/browse", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ initial_dir: init, title: "Bilder-Ordner zum Aussortieren wählen" }),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.path) {
+        $("folderSelect").value = "";
+        await selectFolderPath(data.path);
+      }
+    };
 
     function filteredItems() {
       let items = state.items;
