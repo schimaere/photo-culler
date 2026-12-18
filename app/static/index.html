@@ -314,7 +314,25 @@
       padding: 10px;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 8px;
+      overflow-y: auto;
+      min-height: 0;
+    }
+    .burst-box {
+      border-top: 1px solid var(--border);
+      padding-top: 8px;
+      margin-top: 2px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .burst-box-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
     }
     .crop-panel img {
       width: 100%;
@@ -677,6 +695,7 @@
       rawZoom: false,
       showFocusMarker: true,
       onlyOpen: false,
+      burstCompareMode: false,
       folderDone: false,
       xmpExported: false,
       customFocus: null,
@@ -854,7 +873,11 @@
     function renderSidebarItem(item, idx) {
       const div = document.createElement("div");
       div.className = "list-item" + (idx === state.selectedIndex ? " active" : "");
-      div.onclick = () => { state.selectedIndex = idx; renderAll(); };
+      div.onclick = () => {
+        state.selectedIndex = idx;
+        if (state.filter !== "bursts") state.burstCompareMode = false;
+        renderAll();
+      };
 
       const img = document.createElement("img");
       img.loading = "lazy";
@@ -905,8 +928,13 @@
 
           const head = document.createElement("div");
           head.className = "burst-group-head";
-          head.innerHTML = `<span>Serie ${bid} · ${groupEntries.length} Bilder</span><span>${allDone ? '<span style="color:var(--green);">✓</span>' : ''}</span>`;
-          head.onclick = () => { state.selectedIndex = startIdx; renderAll(); };
+          head.title = state.filter === "bursts" ? `Serie ${bid}` : `Klicken für Seiten-an-Seiten-Vergleich von Serie ${bid}`;
+          head.innerHTML = `<span>Serie ${bid} · ${groupEntries.length} Bilder</span><span>${allDone ? '<span style="color:var(--green);">✓</span>' : (state.filter !== "bursts" ? '<span style="font-weight:400;opacity:0.8;">Vergleich ↗</span>' : '')}</span>`;
+          head.onclick = () => {
+            state.selectedIndex = startIdx;
+            if (state.filter !== "bursts") state.burstCompareMode = true;
+            renderAll();
+          };
           groupBox.appendChild(head);
 
           for (const entry of groupEntries) {
@@ -950,26 +978,33 @@
       });
     }
 
+    function isBurstCompareActive(item) {
+      return !!(item && item.burst_id && (state.filter === "bursts" || state.burstCompareMode));
+    }
+
+    async function setBurstReviewed(burstId, reviewedVal, advance = false) {
+      for (const it of state.items) {
+        if (it.burst_id === burstId) it.reviewed = reviewedVal;
+      }
+      if (advance && !state.onlyOpen) {
+        const list = filteredItems();
+        const nextIdx = list.findIndex((x, idx) => idx > state.selectedIndex && x.burst_id !== burstId);
+        if (nextIdx >= 0) state.selectedIndex = nextIdx;
+      }
+      renderAll();
+      await fetch("/api/mark-reviewed", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ burst_id: burstId, reviewed: reviewedVal }),
+      });
+    }
+
     async function toggleReviewed(item, advance = false) {
-      const isBurst = state.filter === "bursts" && item.burst_id;
-      const newVal = advance ? true : !item.reviewed;
-      if (isBurst) {
-        const bid = item.burst_id;
-        for (const it of state.items) {
-          if (it.burst_id === bid) it.reviewed = newVal;
-        }
-        if (advance && !state.onlyOpen) {
-          const list = filteredItems();
-          const nextIdx = list.findIndex((x, idx) => idx > state.selectedIndex && x.burst_id !== bid);
-          if (nextIdx >= 0) state.selectedIndex = nextIdx;
-        }
-        renderAll();
-        await fetch("/api/mark-reviewed", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ burst_id: bid, reviewed: newVal }),
-        });
+      if (isBurstCompareActive(item)) {
+        const newVal = advance ? true : !item.reviewed;
+        await setBurstReviewed(item.burst_id, newVal, advance);
       } else {
+        const newVal = advance ? true : !item.reviewed;
         item.reviewed = newVal;
         if (advance && !state.onlyOpen) {
           const list = filteredItems();
@@ -1175,8 +1210,8 @@
       resetCustomFocusIfChanged(cur);
       $("resetFocusBtn").disabled = !state.customFocus;
 
-      // In bursts tab (or if item is part of a burst and user wants side-by-side)
-      if (state.filter === "bursts" && cur.burst_id) {
+      // Side-by-side burst comparison (in Bursts tab or toggled in-place from Alle)
+      if (isBurstCompareActive(cur)) {
         const burstMembers = state.items.filter((i) => i.burst_id === cur.burst_id);
         const gridClass = burstMembers.length === 2 ? "cols-2" : (burstMembers.length === 3 ? "cols-3" : "");
         const thumbSize = burstMembers.length <= 2 ? 1400 : (burstMembers.length === 3 ? 1100 : 800);
@@ -1184,6 +1219,7 @@
         const allReviewed = burstMembers.every((m) => !!m.reviewed);
         stage.innerHTML = `
           <div class="viewer-header">
+            ${state.filter !== "bursts" ? `<button id="exitBurstCompareBtn" title="Zurück zur Einzelbild-Ansicht">← Einzelbild</button>` : ''}
             <b>Serie ${cur.burst_id}</b>
             <span class="badge">${burstMembers.length} ähnliche Bilder</span>
             <button class="${allReviewed ? 'success' : ''}" id="burstDoneBtn">${allReviewed ? 'Erledigt ✓' : 'Als erledigt abhaken (E)'}</button>
@@ -1191,6 +1227,8 @@
           </div>
           <div class="burst-grid ${gridClass}" id="burstGrid"></div>
         `;
+        const exitBtn = $("exitBurstCompareBtn");
+        if (exitBtn) exitBtn.onclick = () => { state.burstCompareMode = false; renderStage(); };
         $("burstDoneBtn").onclick = () => toggleReviewed(cur, false);
         const grid = $("burstGrid");
         const zoomImgs = [];
@@ -1241,6 +1279,8 @@
       const markerHtml = renderFocusMarker(cur);
       const focusTypeLabel = focusSourceLabel(cur);
       const canSplit = isSplitCandidate(cur);
+      const burstMembersForCur = cur.burst_id ? state.items.filter((i) => i.burst_id === cur.burst_id) : [];
+      const burstAllReviewed = burstMembersForCur.length > 0 && burstMembersForCur.every((m) => !!m.reviewed);
       stage.innerHTML = `
         <div class="viewer-header">
           <b>${cur.filename}</b>
@@ -1274,8 +1314,23 @@
               <button class="btn-rej ${cur.decision === 'reject' ? 'active' : ''}" data-dec="reject">1 · Rot (Weg)</button>
               <button class="btn-ok ${cur.decision === 'ok' ? 'active' : ''}" data-dec="ok">0 · Neutral</button>
             </div>
-            ${cur.burst_id ? `<button class="primary" id="jumpBurstBtn">Serie ${cur.burst_id} vergleichen →</button>` : ''}
-            ${canSplit ? `<button id="splitBurstBtn" title="Gruppe ab diesem Bild teilen — alles ab hier wird eine neue Gruppe">✂ Gruppe ab hier teilen</button>` : ''}
+            ${cur.burst_id ? `
+              <div class="burst-box">
+                <div class="burst-box-title">
+                  <span>Serie ${cur.burst_id} · Ganze Gruppe (${cur.burst_size} Bilder)</span>
+                  ${cur.is_burst_best ? '<span style="color:var(--green);">Empfohlen</span>' : ''}
+                </div>
+                <div class="action-row">
+                  <button class="primary" id="singleBurstBestBtn" title="Dieses Bild als Beste (Grün), Rest der Gruppe als Duplikat (Gelb)">Beste (Rest Gelb)</button>
+                  <button class="success" id="singleBurstBestRejBtn" title="Dieses Bild als Beste (Grün), Rest der Gruppe als Aussortiert (Rot)">Beste (Rest Rot)</button>
+                </div>
+                <div class="action-row">
+                  <button class="${burstAllReviewed ? 'success' : ''}" id="singleBurstDoneBtn">${burstAllReviewed ? 'Serie erledigt ✓' : 'Serie abhaken'}</button>
+                  <button id="jumpBurstBtn">Serie vergleichen →</button>
+                </div>
+                ${canSplit ? `<button id="splitBurstBtn" title="Gruppe ab diesem Bild teilen — alles ab hier wird eine neue Gruppe">✂ Gruppe ab hier teilen</button>` : ''}
+              </div>
+            ` : ''}
           </div>
         </div>
       `;
@@ -1288,13 +1343,16 @@
       const jb = $("jumpBurstBtn");
       if (jb) {
         jb.onclick = () => {
-          state.filter = "bursts";
-          document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.filter === "bursts"));
-          const newIdx = filteredItems().findIndex((i) => i.path === cur.path);
-          state.selectedIndex = Math.max(0, newIdx);
-          renderAll();
+          state.burstCompareMode = true;
+          renderStage();
         };
       }
+      const sbb = $("singleBurstBestBtn");
+      if (sbb) sbb.onclick = () => pickBurstBest(cur.burst_id, cur.path, false);
+      const sbbr = $("singleBurstBestRejBtn");
+      if (sbbr) sbbr.onclick = () => pickBurstBest(cur.burst_id, cur.path, true);
+      const sbd = $("singleBurstDoneBtn");
+      if (sbd) sbd.onclick = () => setBurstReviewed(cur.burst_id, !burstAllReviewed, false);
       const sb = $("splitBurstBtn");
       if (sb) {
         sb.onclick = () => splitBurstAt(cur);
@@ -1426,6 +1484,7 @@
     document.querySelectorAll(".tab").forEach((tab) => {
       tab.onclick = () => {
         state.filter = tab.dataset.filter;
+        state.burstCompareMode = false;
         state.selectedIndex = 0;
         document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
         tab.classList.add("active");
@@ -1478,21 +1537,28 @@
 
       if (e.key === "ArrowRight" || e.key === "ArrowDown") {
         e.preventDefault();
-        if (state.filter === "bursts" && cur.burst_id) {
+        if (isBurstCompareActive(cur)) {
           const nextIdx = list.findIndex((x, idx) => idx > state.selectedIndex && x.burst_id !== cur.burst_id);
-          if (nextIdx >= 0) state.selectedIndex = nextIdx;
+          if (nextIdx >= 0) {
+            state.selectedIndex = nextIdx;
+            if (!list[nextIdx].burst_id && state.filter !== "bursts") state.burstCompareMode = false;
+          }
         } else {
           state.selectedIndex = Math.min(list.length - 1, state.selectedIndex + 1);
         }
         renderAll();
       } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
         e.preventDefault();
-        if (state.filter === "bursts" && cur.burst_id) {
+        if (isBurstCompareActive(cur)) {
           let idx = state.selectedIndex - 1;
           while (idx >= 0 && list[idx].burst_id === cur.burst_id) idx--;
           if (idx >= 0) {
             const prevBid = list[idx].burst_id;
-            while (idx > 0 && list[idx - 1].burst_id === prevBid) idx--;
+            if (prevBid) {
+              while (idx > 0 && list[idx - 1].burst_id === prevBid) idx--;
+            } else if (state.filter !== "bursts") {
+              state.burstCompareMode = false;
+            }
             state.selectedIndex = idx;
           }
         } else {
