@@ -296,6 +296,9 @@
       border-color: #f59e0b;
     }
     .focus-marker.custom::before,
+    .focus-marker.custom::after {
+      background: #f59e0b;
+    }
     .focus-marker.person {
       border-color: #2ecc71;
       border-style: dashed;
@@ -330,18 +333,23 @@
     }
     .burst-grid.cols-2 {
       grid-template-columns: repeat(2, minmax(0, 1fr));
+      flex: 1;
+      min-height: 0;
     }
     .burst-grid.cols-3 {
       grid-template-columns: repeat(3, minmax(0, 1fr));
+      flex: 1;
+      min-height: 0;
     }
     .burst-card {
       background: var(--panel);
       border: 2px solid var(--border);
       border-radius: 8px;
-      padding: 8px;
+      padding: 6px;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 6px;
+      min-height: 0;
     }
     .burst-card.decision-best { border-color: var(--green); }
     .burst-card.decision-duplicate { border-color: var(--yellow); }
@@ -359,8 +367,9 @@
     }
     .burst-grid.cols-2 .burst-img-wrap,
     .burst-grid.cols-3 .burst-img-wrap {
-      height: calc(100vh - 285px);
-      min-height: 360px;
+      flex: 1;
+      height: calc(100vh - 340px);
+      min-height: 200px;
     }
     .burst-img-wrap .img-wrap {
       display: inline-block;
@@ -376,7 +385,7 @@
     }
     .burst-grid.cols-2 .burst-img-wrap .img-wrap img,
     .burst-grid.cols-3 .burst-img-wrap .img-wrap img {
-      max-height: calc(100vh - 300px);
+      max-height: calc(100vh - 352px);
     }
 
     .kbd-bar {
