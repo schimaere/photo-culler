@@ -1,0 +1,243 @@
+"""Local thread-safe AI person, pose, and face detection using OpenCV ONNX."""
+
+from __future__ import annotations
+
+import threading
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+import cv2
+import numpy as np
+
+MODELS_DIR = Path(__file__).resolve().parent.parent / ".culler_models"
+YUNET_PATH = MODELS_DIR / "face_detection_yunet_2023mar.onnx"
+YOLO_POSE_PATH = MODELS_DIR / "yolov8n-pose.onnx"
+
+YUNET_URL = (
+    "https://github.com/opencv/opencv_zoo/raw/refs/heads/main/models/"
+    "face_detection_yunet/face_detection_yunet_2023mar.onnx"
+)
+YOLO_POSE_URL = (
+    "https://huggingface.co/Xenova/yolov8-pose-onnx/resolve/main/yolov8n-pose.onnx"
+)
+
+_download_lock = threading.Lock()
+_thread_local = threading.local()
+
+
+@dataclass
+class SubjectDetection:
+    kind: str  # "face" | "person"
+    box: list[float]  # [x, y, w, h] normalized 0..1
+    head_box: Optional[list[float]]  # [x, y, w, h] normalized 0..1
+    confidence: float
+    face_visibility: float  # 0.0 (back of head) .. 1.0 (clear frontal face)
+
+
+def ensure_models() -> tuple[bool, bool]:
+    """Download YuNet and YOLOv8n-pose ONNX models once if missing."""
+    with _download_lock:
+        MODELS_DIR.mkdir(parents=True, exist_ok=True)
+        for path, url in ((YUNET_PATH, YUNET_URL), (YOLO_POSE_PATH, YOLO_POSE_URL)):
+            if not path.is_file() or path.stat().st_size < 10_000:
+                try:
+                    tmp = path.with_suffix(".tmp")
+                    urllib.request.urlretrieve(url, tmp)
+                    tmp.replace(path)
+                except Exception:
+                    pass
+    return YUNET_PATH.is_file(), YOLO_POSE_PATH.is_file()
+
+
+def _get_yolo_net() -> Optional[cv2.dnn.Net]:
+    net = getattr(_thread_local, "yolo_net", None)
+    if net is None and YOLO_POSE_PATH.is_file():
+        net = cv2.dnn.readNetFromONNX(str(YOLO_POSE_PATH))
+        _thread_local.yolo_net = net
+    return net
+
+
+def _get_yunet() -> Optional[cv2.FaceDetectorYN]:
+    det = getattr(_thread_local, "yunet", None)
+    if det is None and YUNET_PATH.is_file():
+        det = cv2.FaceDetectorYN.create(str(YUNET_PATH), "", (320, 320), 0.55, 0.3, 15)
+        _thread_local.yunet = det
+    return det
+
+
+def _iou(a: list[float], b: list[float]) -> float:
+    ax1, ay1, aw, ah = a
+    bx1, by1, bw, bh = b
+    ax2, ay2 = ax1 + aw, ay1 + ah
+    bx2, by2 = bx1 + bw, by1 + bh
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    union = aw * ah + bw * bh - inter
+    return inter / union if union > 0 else 0.0
+
+
+def _detect_faces_yunet(bgr: np.ndarray) -> list[tuple[list[float], float]]:
+    det = _get_yunet()
+    if det is None:
+        return []
+    h, w = bgr.shape[:2]
+    try:
+        det.setInputSize((w, h))
+        _, raw = det.detect(bgr)
+    except cv2.error:
+        return []
+    if raw is None or len(raw) == 0:
+        return []
+
+    out: list[tuple[list[float], float]] = []
+    for row in raw:
+        fx, fy, fw, fh = float(row[0]), float(row[1]), float(row[2]), float(row[3])
+        score = float(row[14])
+        nx = max(0.0, min(1.0, fx / w))
+        ny = max(0.0, min(1.0, fy / h))
+        nw = max(0.01, min(1.0 - nx, fw / w))
+        nh = max(0.01, min(1.0 - ny, fh / h))
+        out.append(([nx, ny, nw, nh], score))
+    return out
+
+
+def _detect_persons_yolo_pose(bgr: np.ndarray, conf_thresh: float = 0.42) -> list[SubjectDetection]:
+    net = _get_yolo_net()
+    if net is None:
+        return []
+    h, w = bgr.shape[:2]
+    scale = min(640.0 / w, 640.0 / h)
+    nw, nh = int(round(w * scale)), int(round(h * scale))
+    pad_x, pad_y = (640 - nw) // 2, (640 - nh) // 2
+
+    canvas = np.full((640, 640, 3), 114, dtype=np.uint8)
+    canvas[pad_y : pad_y + nh, pad_x : pad_x + nw] = cv2.resize(
+        bgr, (nw, nh), interpolation=cv2.INTER_LINEAR
+    )
+    blob = cv2.dnn.blobFromImage(canvas, 1.0 / 255.0, (640, 640), swapRB=True, crop=False)
+
+    try:
+        net.setInput(blob)
+        out = net.forward()  # (1, 56, 8400)
+    except cv2.error:
+        return []
+
+    preds = out[0].T
+    confs = preds[:, 4]
+    mask = confs >= conf_thresh
+    if not np.any(mask):
+        return []
+
+    cand = preds[mask]
+    boxes_xywh = []
+    scores = []
+    for row in cand:
+        cx, cy, bw, bh = float(row[0]), float(row[1]), float(row[2]), float(row[3])
+        boxes_xywh.append([cx - bw / 2.0, cy - bh / 2.0, bw, bh])
+        scores.append(float(row[4]))
+
+    indices = cv2.dnn.NMSBoxes(boxes_xywh, scores, conf_thresh, 0.45)
+    if len(indices) == 0:
+        return []
+
+    results: list[SubjectDetection] = []
+    for idx_arr in indices:
+        idx = int(idx_arr[0] if isinstance(idx_arr, (list, tuple, np.ndarray)) else idx_arr)
+        row = cand[idx]
+        bx, by, bw, bh = boxes_xywh[idx]
+
+        # Unpad and normalize to 0..1 in original image
+        nx = max(0.0, min(1.0, (bx - pad_x) / (scale * w)))
+        ny = max(0.0, min(1.0, (by - pad_y) / (scale * h)))
+        nw_norm = max(0.02, min(1.0 - nx, bw / (scale * w)))
+        nh_norm = max(0.02, min(1.0 - ny, bh / (scale * h)))
+        p_box = [round(nx, 4), round(ny, 4), round(nw_norm, 4), round(nh_norm, 4)]
+
+        # COCO keypoints: 0=nose, 1=l_eye, 2=r_eye, 3=l_ear, 4=r_ear, 5=l_shoulder, 6=r_shoulder
+        kpts = row[5:].reshape(17, 3)
+        nose_c = float(kpts[0, 2])
+        eye_c = max(float(kpts[1, 2]), float(kpts[2, 2]))
+        both_eyes_c = min(float(kpts[1, 2]), float(kpts[2, 2]))
+        ear_c = max(float(kpts[3, 2]), float(kpts[4, 2]))
+
+        # Face visibility: nose + eyes indicate frontal/profile face; ears alone = side/back
+        face_vis = 0.0
+        if nose_c >= 0.45 or eye_c >= 0.45:
+            face_vis = min(0.85, 0.35 * nose_c + 0.35 * eye_c + 0.15 * both_eyes_c)
+        elif ear_c >= 0.55:
+            face_vis = 0.15
+
+        # Estimate head box from visible head keypoints (0..4), fallback to top 28% of person box
+        vis_head_pts = []
+        for k in range(5):
+            if float(kpts[k, 2]) >= 0.35:
+                kx = max(0.0, min(1.0, (float(kpts[k, 0]) - pad_x) / (scale * w)))
+                ky = max(0.0, min(1.0, (float(kpts[k, 1]) - pad_y) / (scale * h)))
+                vis_head_pts.append((kx, ky))
+
+        if vis_head_pts:
+            xs = [p[0] for p in vis_head_pts]
+            ys = [p[1] for p in vis_head_pts]
+            pad_h = max(0.035, min(nw_norm, nh_norm) * 0.22)
+            hx1 = max(nx, min(xs) - pad_h)
+            hy1 = max(ny, min(ys) - pad_h)
+            hx2 = min(nx + nw_norm, max(xs) + pad_h)
+            hy2 = min(ny + nh_norm, max(ys) + pad_h)
+            head_box = [
+                round(hx1, 4),
+                round(hy1, 4),
+                round(max(0.04, hx2 - hx1), 4),
+                round(max(0.04, hy2 - hy1), 4),
+            ]
+        else:
+            head_box = [
+                round(nx + nw_norm * 0.15, 4),
+                round(ny, 4),
+                round(max(0.04, nw_norm * 0.7), 4),
+                round(max(0.04, nh_norm * 0.28), 4),
+            ]
+
+        results.append(
+            SubjectDetection(
+                kind="person",
+                box=p_box,
+                head_box=head_box,
+                confidence=round(float(row[4]), 3),
+                face_visibility=round(face_vis, 3),
+            )
+        )
+    return results
+
+
+def detect_subjects(rgb_img: np.ndarray) -> tuple[list[SubjectDetection], list[SubjectDetection]]:
+    """Return (faces, persons) detected in an RGB numpy image."""
+    ensure_models()
+    bgr = cv2.cvtColor(rgb_img, cv2.COLOR_RGB2BGR)
+
+    raw_faces = _detect_faces_yunet(bgr)
+    faces = [
+        SubjectDetection(
+            kind="face",
+            box=[round(v, 4) for v in fbox],
+            head_box=[round(v, 4) for v in fbox],
+            confidence=round(score, 3),
+            face_visibility=round(min(1.0, 0.70 + 0.30 * score), 3),
+        )
+        for fbox, score in raw_faces
+    ]
+
+    persons = _detect_persons_yolo_pose(bgr)
+    # Boost person's face_visibility if a YuNet face lies inside that person box
+    for person in persons:
+        px, py, pw, ph = person.box
+        for f in faces:
+            fx, fy, fw, fh = f.box
+            fcx, fcy = fx + fw / 2.0, fy + fh / 2.0
+            if (px <= fcx <= px + pw and py <= fcy <= py + ph) or _iou(person.box, f.box) > 0.05:
+                person.face_visibility = max(person.face_visibility, f.face_visibility)
+                person.head_box = f.box
+
+    return faces, persons

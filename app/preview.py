@@ -25,25 +25,64 @@ def get_preview_cache_dir(base_cache: Path, folder: Path) -> Path:
     return target
 
 
-def read_capture_timestamp(path: Path) -> float:
-    """Read EXIF DateTimeOriginal (+ SubSec) quickly, falling back to file mtime."""
+def _orient_point(sx: float, sy: float, orient_val: int) -> tuple[float, float]:
+    """Transform normalized sensor coordinates into post-EXIF-orientation coordinates."""
+    if orient_val == 2:
+        return (1.0 - sx, sy)
+    if orient_val == 3:
+        return (1.0 - sx, 1.0 - sy)
+    if orient_val == 4:
+        return (sx, 1.0 - sy)
+    if orient_val == 5:
+        return (sy, sx)
+    if orient_val == 6:  # Rotated 90 CW
+        return (1.0 - sy, sx)
+    if orient_val == 7:
+        return (1.0 - sy, 1.0 - sx)
+    if orient_val == 8:  # Rotated 90 CCW
+        return (sy, 1.0 - sx)
+    return (sx, sy)
+
+
+def read_exif_info(path: Path) -> tuple[float, Optional[tuple[float, float]]]:
+    """Read EXIF capture timestamp and optional Sony AF focus point in one pass."""
+    timestamp: Optional[float] = None
+    af_point: Optional[tuple[float, float]] = None
     try:
         with path.open("rb") as fh:
-            tags = exifread.process_file(fh, details=False, stop_tag="EXIF SubSecTimeOriginal")
+            tags = exifread.process_file(fh, details=True)
         dt_tag = tags.get("EXIF DateTimeOriginal") or tags.get("Image DateTime")
         if dt_tag:
-            dt_str = str(dt_tag).strip()
-            dt = datetime.strptime(dt_str, "%Y:%m:%d %H:%M:%S")
+            dt = datetime.strptime(str(dt_tag).strip(), "%Y:%m:%d %H:%M:%S")
             subsec_tag = tags.get("EXIF SubSecTimeOriginal")
             subsec = 0.0
             if subsec_tag:
                 digits = "".join(ch for ch in str(subsec_tag) if ch.isdigit())
                 if digits:
                     subsec = float(f"0.{digits}")
-            return dt.timestamp() + subsec
+            timestamp = dt.timestamp() + subsec
+
+        focus_tag = tags.get("MakerNote Tag 0x2027")
+        if focus_tag and getattr(focus_tag, "values", None) and len(focus_tag.values) >= 4:
+            fw, fh_raw, fx, fy = (int(v) for v in focus_tag.values[:4])
+            if fw > 0 and fh_raw > 0 and 0 <= fx <= fw and 0 <= fy <= fh_raw:
+                orient_tag = tags.get("Image Orientation")
+                orient_val = 1
+                if orient_tag and getattr(orient_tag, "values", None):
+                    orient_val = int(orient_tag.values[0])
+                ox, oy = _orient_point(fx / fw, fy / fh_raw, orient_val)
+                af_point = (round(max(0.0, min(1.0, ox)), 4), round(max(0.0, min(1.0, oy)), 4))
     except Exception:
         pass
-    return path.stat().st_mtime
+    if timestamp is None:
+        timestamp = path.stat().st_mtime
+    return timestamp, af_point
+
+
+def read_capture_timestamp(path: Path) -> float:
+    """Read EXIF DateTimeOriginal (+ SubSec) quickly, falling back to file mtime."""
+    ts, _ = read_exif_info(path)
+    return ts
 
 
 def extract_preview_bytes(path: Path) -> bytes:

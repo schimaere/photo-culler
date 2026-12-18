@@ -1,8 +1,7 @@
-"""Image sharpness, face-focus analysis, perceptual hashing, and burst grouping."""
+"""Image sharpness, AI person/face detection, Sony AF focus, and burst ranking."""
 
 from __future__ import annotations
 
-import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -11,30 +10,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from app.preview import load_oriented_preview, read_capture_timestamp
-
-_thread_local = threading.local()
-
-
-def _load_cascade(filename: str) -> Optional[Any]:
-    cls = getattr(cv2, "CascadeClassifier", None)
-    data = getattr(cv2, "data", None)
-    if cls is None or data is None or not hasattr(data, "haarcascades"):
-        return None
-    cascade = cls(data.haarcascades + filename)
-    return None if cascade.empty() else cascade
-
-
-def _get_cascades() -> tuple[Optional[Any], Optional[Any]]:
-    """Return thread-local CascadeClassifier instances (OpenCV cascades are not thread-safe)."""
-    cascades = getattr(_thread_local, "cascades", None)
-    if cascades is None:
-        cascades = (
-            _load_cascade("haarcascade_frontalface_default.xml"),
-            _load_cascade("haarcascade_profileface.xml"),
-        )
-        _thread_local.cascades = cascades
-    return cascades
+from app.preview import load_oriented_preview, read_exif_info
+from app.vision import SubjectDetection, detect_subjects
 
 
 @dataclass
@@ -47,8 +24,12 @@ class PhotoMetrics:
     sharpness: float
     subject_sharpness: float
     face_count: int
+    person_count: int
     face_sharpness: Optional[float]
+    face_visibility: float
     face_box: Optional[list[float]]
+    person_box: Optional[list[float]]
+    focus_source: str  # face | person | camera_af | sharpness_map
     focus_x: float
     focus_y: float
     is_night: bool
@@ -78,8 +59,35 @@ def _tenengrad_and_laplacian(gray_region: np.ndarray) -> float:
     tenengrad = float(np.mean(gx * gx + gy * gy))
     lap = cv2.Laplacian(gray_region, cv2.CV_32F, ksize=3)
     lap_var = float(np.var(lap))
-    # Scaled so denoised 1200px previews stay in an intuitive ~0-400 range
     return float(np.sqrt(tenengrad) * 1.35 + np.sqrt(lap_var) * 2.6)
+
+
+def _crop_box(gray: np.ndarray, box: list[float]) -> np.ndarray:
+    h, w = gray.shape
+    x0 = max(0, min(w - 1, int(round(box[0] * w))))
+    y0 = max(0, min(h - 1, int(round(box[1] * h))))
+    x1 = max(x0 + 1, min(w, int(round((box[0] + box[2]) * w))))
+    y1 = max(y0 + 1, min(h, int(round((box[1] + box[3]) * h))))
+    return gray[y0:y1, x0:x1]
+
+
+def _box_sharpness(meas_gray: np.ndarray, box: list[float]) -> float:
+    patch = _crop_box(meas_gray, box)
+    if patch.size < 64:
+        return 0.0
+    # When a box is tall (full person), check top-half tiles so dark trousers don't dilute head sharpness
+    ph, pw = patch.shape
+    if ph >= 96 and pw >= 96:
+        mid_y, mid_x = ph // 2, pw // 2
+        quads = [
+            _tenengrad_and_laplacian(patch[:mid_y, :mid_x]),
+            _tenengrad_and_laplacian(patch[:mid_y, mid_x:]),
+            _tenengrad_and_laplacian(patch[mid_y:, :mid_x]),
+            _tenengrad_and_laplacian(patch[mid_y:, mid_x:]),
+        ]
+        quads.sort(reverse=True)
+        return float(np.mean(quads[:2]))
+    return _tenengrad_and_laplacian(patch)
 
 
 def _tile_sharpness_map(
@@ -101,7 +109,6 @@ def _tile_sharpness_map(
             y1 = h if r == grid - 1 else (r + 1) * th
             x1 = w if c == grid - 1 else (c + 1) * tw
             patch = gray[y0:y1, x0:x1]
-            # Skip near-uniform sky/dark patches so they don't dilute sharpness
             if float(np.std(patch)) < min_std:
                 score = 0.0
             else:
@@ -118,27 +125,20 @@ def _tile_sharpness_map(
     return top_mean, peak_score, peak_x, peak_y
 
 
-def _detect_faces(gray: np.ndarray) -> list[tuple[int, int, int, int]]:
-    frontal, profile = _get_cascades()
-    if frontal is None and profile is None:
-        return []
-    h, w = gray.shape
-    min_dim = max(36, int(min(h, w) * 0.045))
-    faces: Any = ()
-    try:
-        if frontal is not None:
-            faces = frontal.detectMultiScale(
-                gray, scaleFactor=1.12, minNeighbors=5, minSize=(min_dim, min_dim)
-            )
-        if len(faces) == 0 and profile is not None:
-            faces = profile.detectMultiScale(
-                gray, scaleFactor=1.15, minNeighbors=5, minSize=(min_dim, min_dim)
-            )
-    except cv2.error:
-        return []
-    if len(faces) == 0:
-        return []
-    return [(int(x), int(y), int(fw), int(fh)) for (x, y, fw, fh) in faces]
+def _pick_main_person(
+    persons: list[SubjectDetection],
+    af_point: Optional[tuple[float, float]],
+) -> SubjectDetection:
+    if af_point is not None:
+        ax, ay = af_point
+        inside = [
+            p
+            for p in persons
+            if p.box[0] <= ax <= p.box[0] + p.box[2] and p.box[1] <= ay <= p.box[1] + p.box[3]
+        ]
+        if inside:
+            return max(inside, key=lambda p: p.box[2] * p.box[3])
+    return max(persons, key=lambda p: (p.box[2] * p.box[3]) * (0.7 + 0.3 * p.confidence))
 
 
 def analyze_image(
@@ -146,12 +146,11 @@ def analyze_image(
     cache_dir: Optional[Path] = None,
     blur_threshold: float = 82.0,
 ) -> PhotoMetrics:
-    """Analyze a single RAW or JPEG image for sharpness, face focus, and dHash."""
-    timestamp = read_capture_timestamp(path)
+    """Analyze a single RAW or JPEG image for sharpness, person/face focus, and dHash."""
+    timestamp, af_point = read_exif_info(path)
     img: Image.Image = load_oriented_preview(path, cache_dir=cache_dir)
     orig_w, orig_h = img.size
 
-    # Standardize working size to max edge 1200px for fair scoring
     max_edge = max(orig_w, orig_h)
     if max_edge > 1200:
         scale = 1200.0 / max_edge
@@ -161,8 +160,8 @@ def analyze_image(
     else:
         work_img = img
 
-    gray = cv2.cvtColor(np.asarray(work_img), cv2.COLOR_RGB2GRAY)
-    wh, ww = gray.shape
+    rgb = np.asarray(work_img)
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
 
     # Gentle Gaussian smoothing on sharpness copy suppresses high-ISO sensor noise
     meas_gray = cv2.GaussianBlur(gray, (3, 3), 0.7)
@@ -173,34 +172,61 @@ def analyze_image(
         meas_gray, grid=8, is_night=is_night
     )
 
-    faces = _detect_faces(gray)
+    faces, persons = detect_subjects(rgb)
     face_count = len(faces)
+    person_count = len(persons)
     face_sharpness: Optional[float] = None
+    face_visibility = 0.0
     face_box: Optional[list[float]] = None
+    person_box: Optional[list[float]] = None
+    focus_source = "sharpness_map"
     misfocus = False
     focus_x, focus_y = peak_x, peak_y
+    subject_sharpness = top_mean
 
     effective_threshold = blur_threshold * (0.55 if is_night else 1.0)
 
     if faces:
-        fx, fy, fw, fh = max(faces, key=lambda b: b[2] * b[3])
-        face_patch = meas_gray[fy : fy + fh, fx : fx + fw]
-        face_sharpness = round(_tenengrad_and_laplacian(face_patch), 1)
-        focus_x = round((fx + fw / 2.0) / ww, 4)
-        focus_y = round((fy + fh / 2.0) / wh, 4)
-        face_box = [
-            round(fx / ww, 4),
-            round(fy / wh, 4),
-            round(fw / ww, 4),
-            round(fh / wh, 4),
-        ]
+        best_face = max(faces, key=lambda f: f.box[2] * f.box[3] * f.confidence)
+        face_box = best_face.box
+        face_visibility = best_face.face_visibility
+        face_sharpness = round(_box_sharpness(meas_gray, best_face.box), 1)
+        focus_x = round(best_face.box[0] + best_face.box[2] / 2.0, 4)
+        focus_y = round(best_face.box[1] + best_face.box[3] / 2.0, 4)
+        focus_source = "face"
+        subject_sharpness = face_sharpness
+        if persons:
+            main_p = _pick_main_person(persons, (focus_x, focus_y))
+            person_box = main_p.box
+            face_visibility = max(face_visibility, main_p.face_visibility)
         if face_sharpness < peak_score * 0.42 and face_sharpness < (effective_threshold * 1.35):
             misfocus = True
-        subject_sharpness = face_sharpness
-    else:
-        subject_sharpness = top_mean
+    elif persons:
+        main_p = _pick_main_person(persons, af_point)
+        person_box = main_p.box
+        face_visibility = main_p.face_visibility
+        head_or_body = main_p.head_box or main_p.box
+        head_sharp = _box_sharpness(meas_gray, head_or_body)
+        body_sharp = _box_sharpness(meas_gray, main_p.box)
+        subject_sharpness = round(max(head_sharp, body_sharp), 1)
+        if face_visibility >= 0.35:
+            face_sharpness = round(head_sharp, 1)
+        focus_x = round(head_or_body[0] + head_or_body[2] / 2.0, 4)
+        focus_y = round(head_or_body[1] + head_or_body[3] / 2.0, 4)
+        focus_source = "person"
+        if subject_sharpness < (effective_threshold * 0.85) and peak_score > subject_sharpness * 2.2:
+            misfocus = True
+    elif af_point is not None:
+        ax, ay = af_point
+        af_box = [max(0.0, ax - 0.11), max(0.0, ay - 0.11), 0.22, 0.22]
+        af_sharp = round(_box_sharpness(meas_gray, af_box), 1)
+        focus_x, focus_y = ax, ay
+        focus_source = "camera_af"
+        subject_sharpness = af_sharp if af_sharp > 0 else top_mean
+        if af_sharp < (effective_threshold * 0.75) and peak_score > af_sharp * 2.6:
+            misfocus = True
 
-    blurry = (top_mean < effective_threshold) or (
+    blurry = (subject_sharpness < effective_threshold and top_mean < effective_threshold) or (
         face_sharpness is not None and face_sharpness < (effective_threshold * 0.85)
     )
 
@@ -213,8 +239,12 @@ def analyze_image(
         sharpness=round(top_mean, 1),
         subject_sharpness=round(subject_sharpness, 1),
         face_count=face_count,
+        person_count=person_count,
         face_sharpness=face_sharpness,
+        face_visibility=round(face_visibility, 3),
         face_box=face_box,
+        person_box=person_box,
+        focus_source=focus_source,
         focus_x=round(focus_x, 4),
         focus_y=round(focus_y, 4),
         is_night=is_night,
@@ -231,7 +261,7 @@ def group_and_suggest(
     group_static_dups: bool = False,
     blur_threshold: float = 82.0,
 ) -> list[dict[str, Any]]:
-    """Group chronologically sorted photos into bursts and assign culling suggestions."""
+    """Group chronologically sorted photos into bursts and rank sharpest + visible face first."""
     ordered = sorted(items, key=lambda m: (m.timestamp, m.filename.lower()))
     if not ordered:
         return []
@@ -259,17 +289,19 @@ def group_and_suggest(
         if is_burst:
             burst_counter += 1
             burst_id = f"B{burst_counter:03d}"
-            has_faces = any(m.face_count > 0 for m in grp)
-            if has_faces:
-                winner = max(
-                    grp,
-                    key=lambda m: (
-                        0 if m.misfocus else 1,
-                        m.face_sharpness if m.face_sharpness is not None else m.sharpness * 0.6,
-                    ),
-                )
-            else:
-                winner = max(grp, key=lambda m: m.subject_sharpness)
+
+            # Best sharp score among non-misfocus shots sets the sharpness bar
+            sharp_candidates = [m for m in grp if not (m.blurry or m.misfocus)]
+            sharp_peak = max((m.subject_sharpness for m in sharp_candidates), default=0.0)
+
+            def _burst_rank(m: PhotoMetrics) -> tuple[int, int, float, float]:
+                is_clean = 0 if (m.blurry or m.misfocus) else 1
+                is_near_peak = 1 if (sharp_peak > 0 and m.subject_sharpness >= sharp_peak * 0.72) else 0
+                has_face_hint = 1 if (m.face_visibility >= 0.35 and is_clean and is_near_peak) else 0
+                vis = m.face_visibility if (is_clean and is_near_peak) else 0.0
+                return (is_clean, has_face_hint, round(vis, 2), m.subject_sharpness)
+
+            winner = max(grp, key=_burst_rank)
             best_path = winner.path
             best_score = winner.subject_sharpness
 
@@ -303,8 +335,12 @@ def group_and_suggest(
                     "sharpness": m.sharpness,
                     "subject_sharpness": m.subject_sharpness,
                     "face_count": m.face_count,
+                    "person_count": m.person_count,
                     "face_sharpness": m.face_sharpness,
+                    "face_visibility": m.face_visibility,
                     "face_box": m.face_box,
+                    "person_box": m.person_box,
+                    "focus_source": m.focus_source,
                     "focus_x": m.focus_x,
                     "focus_y": m.focus_y,
                     "is_night": m.is_night,

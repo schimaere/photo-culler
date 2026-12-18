@@ -8,8 +8,9 @@ venv/
 dist/
 build/
 
-# Local cache & runtime
+# Local cache, models & runtime
 .culler_cache/
+.culler_models/
 *.log
 
 # OS / IDE

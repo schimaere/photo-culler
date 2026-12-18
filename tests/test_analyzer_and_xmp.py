@@ -43,15 +43,17 @@ class TestAnalyzerAndXmp(unittest.TestCase):
     def test_tripod_shots_not_grouped_by_default(self) -> None:
         m1 = PhotoMetrics(
             path="a.arw", filename="a.arw", timestamp=100.0, width=1600, height=1080,
-            sharpness=200.0, subject_sharpness=200.0, face_count=0, face_sharpness=None,
-            face_box=None, focus_x=0.5, focus_y=0.5, is_night=True, misfocus=False,
-            blurry=False, dhash=123456789,
+            sharpness=200.0, subject_sharpness=200.0, face_count=0, person_count=0,
+            face_sharpness=None, face_visibility=0.0, face_box=None, person_box=None,
+            focus_source="sharpness_map", focus_x=0.5, focus_y=0.5, is_night=True,
+            misfocus=False, blurry=False, dhash=123456789,
         )
         m2 = PhotoMetrics(
             path="b.arw", filename="b.arw", timestamp=108.0, width=1600, height=1080,
-            sharpness=210.0, subject_sharpness=210.0, face_count=0, face_sharpness=None,
-            face_box=None, focus_x=0.5, focus_y=0.5, is_night=True, misfocus=False,
-            blurry=False, dhash=123456789,
+            sharpness=210.0, subject_sharpness=210.0, face_count=0, person_count=0,
+            face_sharpness=None, face_visibility=0.0, face_box=None, person_box=None,
+            focus_source="sharpness_map", focus_x=0.5, focus_y=0.5, is_night=True,
+            misfocus=False, blurry=False, dhash=123456789,
         )
         default_grouped = group_and_suggest([m1, m2], burst_gap_sec=2.5, group_static_dups=False)
         self.assertIsNone(default_grouped[0]["burst_id"])
@@ -64,21 +66,43 @@ class TestAnalyzerAndXmp(unittest.TestCase):
     def test_sharp_duplicate_not_marked_reject_by_outlier(self) -> None:
         m_high = PhotoMetrics(
             path="high.arw", filename="high.arw", timestamp=100.0, width=1600, height=1080,
-            sharpness=600.0, subject_sharpness=600.0, face_count=0, face_sharpness=None,
-            face_box=None, focus_x=0.5, focus_y=0.5, is_night=False, misfocus=False,
-            blurry=False, dhash=999999,
+            sharpness=600.0, subject_sharpness=600.0, face_count=0, person_count=0,
+            face_sharpness=None, face_visibility=0.0, face_box=None, person_box=None,
+            focus_source="sharpness_map", focus_x=0.5, focus_y=0.5, is_night=False,
+            misfocus=False, blurry=False, dhash=999999,
         )
         m_good = PhotoMetrics(
             path="good.arw", filename="good.arw", timestamp=100.5, width=1600, height=1080,
-            sharpness=220.0, subject_sharpness=220.0, face_count=0, face_sharpness=None,
-            face_box=None, focus_x=0.5, focus_y=0.5, is_night=False, misfocus=False,
-            blurry=False, dhash=999999,
+            sharpness=220.0, subject_sharpness=220.0, face_count=0, person_count=0,
+            face_sharpness=None, face_visibility=0.0, face_box=None, person_box=None,
+            focus_source="sharpness_map", focus_x=0.5, focus_y=0.5, is_night=False,
+            misfocus=False, blurry=False, dhash=999999,
         )
         grouped = group_and_suggest([m_high, m_good], blur_threshold=82.0)
         by_name = {g["filename"]: g for g in grouped}
         self.assertEqual(by_name["high.arw"]["suggestion"], "best")
         self.assertEqual(by_name["good.arw"]["suggestion"], "duplicate")
         self.assertFalse(by_name["good.arw"]["blurry"])
+
+    def test_burst_prefers_sharp_with_visible_face(self) -> None:
+        m_back = PhotoMetrics(
+            path="back.arw", filename="back.arw", timestamp=100.0, width=1080, height=1616,
+            sharpness=260.0, subject_sharpness=260.0, face_count=0, person_count=1,
+            face_sharpness=None, face_visibility=0.1, face_box=None, person_box=[0.3, 0.3, 0.2, 0.3],
+            focus_source="person", focus_x=0.4, focus_y=0.4, is_night=False,
+            misfocus=False, blurry=False, dhash=55555,
+        )
+        m_profile = PhotoMetrics(
+            path="profile.arw", filename="profile.arw", timestamp=100.4, width=1080, height=1616,
+            sharpness=240.0, subject_sharpness=240.0, face_count=1, person_count=1,
+            face_sharpness=240.0, face_visibility=0.85, face_box=[0.38, 0.32, 0.06, 0.08],
+            person_box=[0.3, 0.3, 0.2, 0.3], focus_source="face", focus_x=0.41, focus_y=0.36,
+            is_night=False, misfocus=False, blurry=False, dhash=55555,
+        )
+        grouped = group_and_suggest([m_back, m_profile])
+        by_name = {g["filename"]: g for g in grouped}
+        self.assertEqual(by_name["profile.arw"]["suggestion"], "best")
+        self.assertEqual(by_name["back.arw"]["suggestion"], "duplicate")
 
     def test_multithreaded_analyze_does_not_crash(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

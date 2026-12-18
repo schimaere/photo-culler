@@ -265,8 +265,9 @@
       border-color: #f59e0b;
     }
     .focus-marker.custom::before,
-    .focus-marker.custom::after {
-      background: #f59e0b;
+    .focus-marker.person {
+      border-color: #2ecc71;
+      border-style: dashed;
     }
     .crop-panel {
       background: var(--panel);
@@ -688,16 +689,32 @@
       }
     }
 
+    function focusSourceLabel(item) {
+      if (state.customFocus) return "Manuell";
+      if (item.focus_source === "face") return "Gesicht";
+      if (item.focus_source === "person") return (item.face_visibility >= 0.35) ? "Person · Gesicht sichtbar" : "Person";
+      if (item.focus_source === "camera_af") return "Kamera-AF";
+      return item.face_count ? "Gesicht" : "Schärfezentrum";
+    }
+
     function renderFocusMarker(item) {
       if (state.cropMode || !state.showFocusMarker) return "";
       if (state.customFocus) {
         return `<div class="focus-marker point custom" style="left:${state.customFocus.x * 100}%;top:${state.customFocus.y * 100}%" title="Manueller Fokus-Punkt"></div>`;
       }
+      let html = "";
+      if (item.person_box && item.person_box.length === 4) {
+        const [px, py, pw, ph] = item.person_box;
+        html += `<div class="focus-marker person" style="left:${px * 100}%;top:${py * 100}%;width:${pw * 100}%;height:${ph * 100}%" title="Erkannte Person"></div>`;
+      }
       if (item.face_box && item.face_box.length === 4) {
         const [fx, fy, fw, fh] = item.face_box;
-        return `<div class="focus-marker face" style="left:${fx * 100}%;top:${fy * 100}%;width:${fw * 100}%;height:${fh * 100}%" title="Erkanntes Gesicht"></div>`;
+        html += `<div class="focus-marker face" style="left:${fx * 100}%;top:${fy * 100}%;width:${fw * 100}%;height:${fh * 100}%" title="Erkanntes Gesicht"></div>`;
+      } else {
+        const title = item.focus_source === "camera_af" ? "Sony Kamera-AF-Punkt" : "Gemessenes Schärfezentrum";
+        html += `<div class="focus-marker point" style="left:${item.focus_x * 100}%;top:${item.focus_y * 100}%" title="${title}"></div>`;
       }
-      return `<div class="focus-marker point" style="left:${item.focus_x * 100}%;top:${item.focus_y * 100}%" title="Gemessenes Schärfezentrum"></div>`;
+      return html;
     }
 
     function wireImageInteraction(imgEl, getImagesToPan, refItem, enterCropOnClick) {
@@ -805,7 +822,7 @@
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
               <b>${m.filename}</b>
-              <span class="badge ${m.is_burst_best ? 'green' : ''}">Schärfe ${m.subject_sharpness}${m.face_count ? ' (Gesicht)' : ''}</span>
+              <span class="badge ${m.is_burst_best ? 'green' : ''}">Schärfe ${m.subject_sharpness} · ${focusSourceLabel(m)}</span>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               ${m.misfocus ? '<span class="badge orange">Fehlfokus</span>' : ''}
@@ -831,14 +848,14 @@
 
       const mainImgSrc = state.cropMode ? cropUrl(cur, 650) : thumbUrl(cur.path, 1400);
       const markerHtml = renderFocusMarker(cur);
-      const focusTypeLabel = state.customFocus ? "Manuell" : (cur.face_count ? "Gesicht" : "Schärfezentrum");
+      const focusTypeLabel = focusSourceLabel(cur);
       stage.innerHTML = `
         <div class="viewer-header">
           <b>${cur.filename}</b>
           <span class="badge">${cur.width} × ${cur.height}</span>
-          <span class="badge">Schärfe: ${cur.sharpness}</span>
+          <span class="badge">Schärfe: ${cur.subject_sharpness} (${focusTypeLabel})</span>
           ${cur.is_night ? `<span class="badge">Nacht/Dunkel</span>` : ''}
-          ${cur.face_count ? `<span class="badge">Gesichtsschärfe: ${cur.face_sharpness}</span>` : ''}
+          ${cur.face_visibility >= 0.35 ? `<span class="badge green">Gesicht sichtbar</span>` : ''}
           ${cur.burst_id ? `<span class="badge yellow">Serie ${cur.burst_id} (${cur.burst_size}×)</span>` : ''}
           ${cur.misfocus ? `<span class="badge orange">Fehlfokus</span>` : ''}
           ${cur.blurry ? `<span class="badge red">Unscharf</span>` : ''}
