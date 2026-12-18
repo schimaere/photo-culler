@@ -9,7 +9,7 @@ if (-not (Test-Path $py)) {
 }
 
 Write-Host "Ensuring AI models are downloaded..."
-& $py -c "from app.vision import ensure_models; print('Models ready:', ensure_models())"
+& $py -c "from app.vision import ensure_models; res = ensure_models(); print('Models ready:', res); assert all(res), f'Model download incomplete: {res}'"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $hasPyInstaller = & $py -m pip show pyinstaller 2>$null
