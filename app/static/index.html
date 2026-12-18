@@ -303,6 +303,10 @@
       border-color: #2ecc71;
       border-style: dashed;
     }
+    .focus-marker.animal {
+      border-color: #a855f7;
+      border-style: dashed;
+    }
     .crop-panel {
       background: var(--panel);
       border: 1px solid var(--border);
@@ -798,6 +802,7 @@
     function focusSourceLabel(item) {
       if (state.customFocus) return "Manuell";
       if (item.focus_source === "face") return "Gesicht";
+      if (item.focus_source === "animal") return item.animal_label ? `Tier · ${item.animal_label}` : "Tier";
       if (item.focus_source === "person") return (item.face_visibility >= 0.35) ? "Person · Gesicht sichtbar" : "Person";
       if (item.focus_source === "camera_af") return "Kamera-AF";
       return item.face_count ? "Gesicht" : "Schärfezentrum";
@@ -812,6 +817,10 @@
       if (item.person_box && item.person_box.length === 4) {
         const [px, py, pw, ph] = item.person_box;
         html += `<div class="focus-marker person" style="left:${px * 100}%;top:${py * 100}%;width:${pw * 100}%;height:${ph * 100}%" title="Erkannte Person"></div>`;
+      }
+      if (item.animal_box && item.animal_box.length === 4) {
+        const [ax, ay, aw, ah] = item.animal_box;
+        html += `<div class="focus-marker animal" style="left:${ax * 100}%;top:${ay * 100}%;width:${aw * 100}%;height:${ah * 100}%" title="Erkanntes Tier (${item.animal_label || 'Tier'})"></div>`;
       }
       if (item.face_box && item.face_box.length === 4) {
         const [fx, fy, fw, fh] = item.face_box;

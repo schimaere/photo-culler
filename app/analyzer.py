@@ -25,11 +25,14 @@ class PhotoMetrics:
     subject_sharpness: float
     face_count: int
     person_count: int
+    animal_count: int
     face_sharpness: Optional[float]
     face_visibility: float
     face_box: Optional[list[float]]
     person_box: Optional[list[float]]
-    focus_source: str  # face | person | camera_af | sharpness_map
+    animal_box: Optional[list[float]]
+    animal_label: Optional[str]
+    focus_source: str  # face | person | animal | camera_af | sharpness_map
     focus_x: float
     focus_y: float
     is_night: bool
@@ -125,20 +128,22 @@ def _tile_sharpness_map(
     return top_mean, peak_score, peak_x, peak_y
 
 
-def _pick_main_person(
-    persons: list[SubjectDetection],
+def _point_in_box(pt: Optional[tuple[float, float]], box: list[float]) -> bool:
+    if pt is None:
+        return False
+    ax, ay = pt
+    return box[0] <= ax <= box[0] + box[2] and box[1] <= ay <= box[1] + box[3]
+
+
+def _pick_main_subject(
+    subjects: list[SubjectDetection],
     af_point: Optional[tuple[float, float]],
 ) -> SubjectDetection:
     if af_point is not None:
-        ax, ay = af_point
-        inside = [
-            p
-            for p in persons
-            if p.box[0] <= ax <= p.box[0] + p.box[2] and p.box[1] <= ay <= p.box[1] + p.box[3]
-        ]
+        inside = [s for s in subjects if _point_in_box(af_point, s.box)]
         if inside:
-            return max(inside, key=lambda p: p.box[2] * p.box[3])
-    return max(persons, key=lambda p: (p.box[2] * p.box[3]) * (0.7 + 0.3 * p.confidence))
+            return max(inside, key=lambda s: s.box[2] * s.box[3])
+    return max(subjects, key=lambda s: (s.box[2] * s.box[3]) * (0.7 + 0.3 * s.confidence))
 
 
 def analyze_image(
@@ -174,19 +179,24 @@ def analyze_image(
         meas_gray, grid=8, is_night=is_night
     )
 
-    faces, persons = detect_subjects(rgb)
+    faces, persons, animals = detect_subjects(rgb)
     face_count = len(faces)
     person_count = len(persons)
+    animal_count = len(animals)
     face_sharpness: Optional[float] = None
     face_visibility = 0.0
     face_box: Optional[list[float]] = None
     person_box: Optional[list[float]] = None
+    animal_box: Optional[list[float]] = None
+    animal_label: Optional[str] = None
     focus_source = "sharpness_map"
     misfocus = False
     focus_x, focus_y = peak_x, peak_y
     subject_sharpness = top_mean
 
     effective_threshold = blur_threshold * (0.55 if is_night else 1.0)
+    af_on_animal = any(_point_in_box(af_point, a.box) for a in animals)
+    af_on_person = any(_point_in_box(af_point, p.box) for p in persons)
 
     if faces:
         best_face = max(faces, key=lambda f: f.box[2] * f.box[3] * f.confidence)
@@ -198,13 +208,33 @@ def analyze_image(
         focus_source = "face"
         subject_sharpness = face_sharpness
         if persons:
-            main_p = _pick_main_person(persons, (focus_x, focus_y))
+            main_p = _pick_main_subject(persons, (focus_x, focus_y))
             person_box = main_p.box
             face_visibility = max(face_visibility, main_p.face_visibility)
         if face_sharpness < peak_score * 0.42 and face_sharpness < (effective_threshold * 1.35):
             misfocus = True
+    elif animals and (not persons or (af_on_animal and not af_on_person)):
+        main_a = _pick_main_subject(animals, af_point)
+        animal_box = main_a.box
+        animal_label = main_a.label or "Tier"
+        upper_box = main_a.head_box or main_a.box
+        upper_sharp = _box_sharpness(meas_gray, upper_box)
+        body_sharp = _box_sharpness(meas_gray, main_a.box)
+        if _point_in_box(af_point, main_a.box):
+            ax, ay = af_point  # type: ignore[misc]
+            af_box = [max(0.0, ax - 0.09), max(0.0, ay - 0.09), 0.18, 0.18]
+            af_sharp = _box_sharpness(meas_gray, af_box)
+            focus_x, focus_y = ax, ay
+            subject_sharpness = round(max(af_sharp, upper_sharp, body_sharp), 1)
+        else:
+            focus_x = round(upper_box[0] + upper_box[2] / 2.0, 4)
+            focus_y = round(upper_box[1] + upper_box[3] / 2.0, 4)
+            subject_sharpness = round(max(upper_sharp, body_sharp), 1)
+        focus_source = "animal"
+        if subject_sharpness < (effective_threshold * 0.85) and peak_score > subject_sharpness * 2.2:
+            misfocus = True
     elif persons:
-        main_p = _pick_main_person(persons, af_point)
+        main_p = _pick_main_subject(persons, af_point)
         person_box = main_p.box
         face_visibility = main_p.face_visibility
         head_or_body = main_p.head_box or main_p.box
@@ -242,10 +272,13 @@ def analyze_image(
         subject_sharpness=round(subject_sharpness, 1),
         face_count=face_count,
         person_count=person_count,
+        animal_count=animal_count,
         face_sharpness=face_sharpness,
         face_visibility=round(face_visibility, 3),
         face_box=face_box,
         person_box=person_box,
+        animal_box=animal_box,
+        animal_label=animal_label,
         focus_source=focus_source,
         focus_x=round(focus_x, 4),
         focus_y=round(focus_y, 4),
@@ -338,10 +371,13 @@ def group_and_suggest(
                     "subject_sharpness": m.subject_sharpness,
                     "face_count": m.face_count,
                     "person_count": m.person_count,
+                    "animal_count": m.animal_count,
                     "face_sharpness": m.face_sharpness,
                     "face_visibility": m.face_visibility,
                     "face_box": m.face_box,
                     "person_box": m.person_box,
+                    "animal_box": m.animal_box,
+                    "animal_label": m.animal_label,
                     "focus_source": m.focus_source,
                     "focus_x": m.focus_x,
                     "focus_y": m.focus_y,

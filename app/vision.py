@@ -14,6 +14,7 @@ import numpy as np
 MODELS_DIR = Path(__file__).resolve().parent.parent / ".culler_models"
 YUNET_PATH = MODELS_DIR / "face_detection_yunet_2023mar.onnx"
 YOLO_POSE_PATH = MODELS_DIR / "yolov8n-pose.onnx"
+YOLO_OBJ_PATH = MODELS_DIR / "yolov8n.onnx"
 
 YUNET_URL = (
     "https://github.com/opencv/opencv_zoo/raw/refs/heads/main/models/"
@@ -22,6 +23,20 @@ YUNET_URL = (
 YOLO_POSE_URL = (
     "https://huggingface.co/Xenova/yolov8-pose-onnx/resolve/main/yolov8n-pose.onnx"
 )
+YOLO_OBJ_URL = (
+    "https://huggingface.co/Kalray/yolov8/resolve/main/yolov8n.onnx"
+)
+
+ANIMAL_CLASSES = {
+    14: "Vogel",
+    15: "Katze",
+    16: "Hund",
+    17: "Pferd",
+    18: "Schaf",
+    19: "Kuh",
+    20: "Elefant",
+    21: "Bär",
+}
 
 _download_lock = threading.Lock()
 _thread_local = threading.local()
@@ -29,18 +44,23 @@ _thread_local = threading.local()
 
 @dataclass
 class SubjectDetection:
-    kind: str  # "face" | "person"
+    kind: str  # "face" | "person" | "animal"
     box: list[float]  # [x, y, w, h] normalized 0..1
     head_box: Optional[list[float]]  # [x, y, w, h] normalized 0..1
     confidence: float
     face_visibility: float  # 0.0 (back of head) .. 1.0 (clear frontal face)
+    label: Optional[str] = None
 
 
-def ensure_models() -> tuple[bool, bool]:
-    """Download YuNet and YOLOv8n-pose ONNX models once if missing."""
+def ensure_models() -> tuple[bool, bool, bool]:
+    """Download YuNet, YOLOv8n-pose, and YOLOv8n ONNX models once if missing."""
     with _download_lock:
         MODELS_DIR.mkdir(parents=True, exist_ok=True)
-        for path, url in ((YUNET_PATH, YUNET_URL), (YOLO_POSE_PATH, YOLO_POSE_URL)):
+        for path, url in (
+            (YUNET_PATH, YUNET_URL),
+            (YOLO_POSE_PATH, YOLO_POSE_URL),
+            (YOLO_OBJ_PATH, YOLO_OBJ_URL),
+        ):
             if not path.is_file() or path.stat().st_size < 10_000:
                 try:
                     tmp = path.with_suffix(".tmp")
@@ -48,7 +68,7 @@ def ensure_models() -> tuple[bool, bool]:
                     tmp.replace(path)
                 except Exception:
                     pass
-    return YUNET_PATH.is_file(), YOLO_POSE_PATH.is_file()
+    return YUNET_PATH.is_file(), YOLO_POSE_PATH.is_file(), YOLO_OBJ_PATH.is_file()
 
 
 def _get_yolo_net() -> Optional[cv2.dnn.Net]:
@@ -56,6 +76,14 @@ def _get_yolo_net() -> Optional[cv2.dnn.Net]:
     if net is None and YOLO_POSE_PATH.is_file():
         net = cv2.dnn.readNetFromONNX(str(YOLO_POSE_PATH))
         _thread_local.yolo_net = net
+    return net
+
+
+def _get_yolo_obj_net() -> Optional[cv2.dnn.Net]:
+    net = getattr(_thread_local, "yolo_obj_net", None)
+    if net is None and YOLO_OBJ_PATH.is_file():
+        net = cv2.dnn.readNetFromONNX(str(YOLO_OBJ_PATH))
+        _thread_local.yolo_obj_net = net
     return net
 
 
@@ -212,8 +240,83 @@ def _detect_persons_yolo_pose(bgr: np.ndarray, conf_thresh: float = 0.42) -> lis
     return results
 
 
-def detect_subjects(rgb_img: np.ndarray) -> tuple[list[SubjectDetection], list[SubjectDetection]]:
-    """Return (faces, persons) detected in an RGB numpy image."""
+def _letterbox_blob(bgr: np.ndarray) -> tuple[np.ndarray, float, int, int, int, int]:
+    h, w = bgr.shape[:2]
+    scale = min(640.0 / w, 640.0 / h)
+    nw, nh = int(round(w * scale)), int(round(h * scale))
+    pad_x, pad_y = (640 - nw) // 2, (640 - nh) // 2
+    canvas = np.full((640, 640, 3), 114, dtype=np.uint8)
+    canvas[pad_y : pad_y + nh, pad_x : pad_x + nw] = cv2.resize(
+        bgr, (nw, nh), interpolation=cv2.INTER_LINEAR
+    )
+    blob = cv2.dnn.blobFromImage(canvas, 1.0 / 255.0, (640, 640), swapRB=True, crop=False)
+    return blob, scale, pad_x, pad_y, w, h
+
+
+def _detect_animals_yolo(bgr: np.ndarray, conf_thresh: float = 0.40) -> list[SubjectDetection]:
+    net = _get_yolo_obj_net()
+    if net is None:
+        return []
+    blob, scale, pad_x, pad_y, w, h = _letterbox_blob(bgr)
+    try:
+        net.setInput(blob)
+        out = net.forward()  # (1, 84, 8400)
+    except cv2.error:
+        return []
+
+    preds = out[0].T
+    cls_scores = preds[:, 4:]
+    cls_ids = np.argmax(cls_scores, axis=1)
+    confs = cls_scores[np.arange(len(preds)), cls_ids]
+    animal_mask = np.isin(cls_ids, list(ANIMAL_CLASSES.keys())) & (confs >= conf_thresh)
+    if not np.any(animal_mask):
+        return []
+
+    cand = preds[animal_mask]
+    cand_cls = cls_ids[animal_mask]
+    cand_conf = confs[animal_mask]
+    boxes_xywh = []
+    scores = []
+    for row, sc in zip(cand, cand_conf):
+        cx, cy, bw, bh = float(row[0]), float(row[1]), float(row[2]), float(row[3])
+        boxes_xywh.append([cx - bw / 2.0, cy - bh / 2.0, bw, bh])
+        scores.append(float(sc))
+
+    indices = cv2.dnn.NMSBoxes(boxes_xywh, scores, conf_thresh, 0.45)
+    if len(indices) == 0:
+        return []
+
+    results: list[SubjectDetection] = []
+    for idx_arr in indices:
+        idx = int(idx_arr[0] if isinstance(idx_arr, (list, tuple, np.ndarray)) else idx_arr)
+        bx, by, bw, bh = boxes_xywh[idx]
+        nx = max(0.0, min(1.0, (bx - pad_x) / (scale * w)))
+        ny = max(0.0, min(1.0, (by - pad_y) / (scale * h)))
+        nw_norm = max(0.02, min(1.0 - nx, bw / (scale * w)))
+        nh_norm = max(0.02, min(1.0 - ny, bh / (scale * h)))
+        cls_id = int(cand_cls[idx])
+        results.append(
+            SubjectDetection(
+                kind="animal",
+                box=[round(nx, 4), round(ny, 4), round(nw_norm, 4), round(nh_norm, 4)],
+                head_box=[
+                    round(nx, 4),
+                    round(ny, 4),
+                    round(nw_norm, 4),
+                    round(max(0.04, nh_norm * 0.55), 4),
+                ],
+                confidence=round(float(scores[idx]), 3),
+                face_visibility=0.0,
+                label=ANIMAL_CLASSES.get(cls_id, "Tier"),
+            )
+        )
+    return results
+
+
+def detect_subjects(
+    rgb_img: np.ndarray,
+) -> tuple[list[SubjectDetection], list[SubjectDetection], list[SubjectDetection]]:
+    """Return (faces, persons, animals) detected in an RGB numpy image."""
     ensure_models()
     bgr = cv2.cvtColor(rgb_img, cv2.COLOR_RGB2BGR)
 
@@ -230,7 +333,6 @@ def detect_subjects(rgb_img: np.ndarray) -> tuple[list[SubjectDetection], list[S
     ]
 
     persons = _detect_persons_yolo_pose(bgr)
-    # Boost person's face_visibility if a YuNet face lies inside that person box
     for person in persons:
         px, py, pw, ph = person.box
         for f in faces:
@@ -240,4 +342,5 @@ def detect_subjects(rgb_img: np.ndarray) -> tuple[list[SubjectDetection], list[S
                 person.face_visibility = max(person.face_visibility, f.face_visibility)
                 person.head_box = f.box
 
-    return faces, persons
+    animals = _detect_animals_yolo(bgr) if not faces else []
+    return faces, persons, animals
