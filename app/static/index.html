@@ -139,6 +139,37 @@
       border: 1px solid transparent;
       margin-bottom: 4px;
     }
+    .burst-group {
+      background: #181b20;
+      border: 1px solid #2e3440;
+      border-radius: 8px;
+      padding: 4px;
+      margin-bottom: 8px;
+    }
+    .burst-group.active {
+      border-color: var(--accent);
+      background: #1b2333;
+    }
+    .burst-group.done {
+      border-color: #24573a;
+    }
+    .burst-group-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 4px 6px 6px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+    }
+    .burst-group.active .burst-group-head {
+      color: #9ec0ff;
+    }
+    .burst-group .list-item:last-child {
+      margin-bottom: 0;
+    }
     .list-item:hover { background: var(--panel-2); }
     .list-item.active { background: #263145; border-color: var(--accent); }
     .list-item img {
@@ -589,40 +620,73 @@
       return `/api/crop?path=${encodeURIComponent(item.path)}&x=${f.x.toFixed(4)}&y=${f.y.toFixed(4)}&size=${size}`;
     }
 
+    function renderSidebarItem(item, idx) {
+      const div = document.createElement("div");
+      div.className = "list-item" + (idx === state.selectedIndex ? " active" : "");
+      div.onclick = () => { state.selectedIndex = idx; renderAll(); };
+
+      const img = document.createElement("img");
+      img.loading = "lazy";
+      img.src = thumbUrl(item.path, 220);
+
+      const meta = document.createElement("div");
+      meta.className = "list-meta";
+      const tags = [];
+      if (item.burst_id) tags.push(item.burst_id);
+      tags.push(`S:${item.subject_sharpness}`);
+      if (item.misfocus) tags.push("Fehlfokus");
+      else if (item.blurry) tags.push("Unscharf");
+
+      meta.innerHTML = `
+        <div class="list-name">${item.reviewed ? '<span style="color:var(--green);margin-right:4px;">✓</span>' : ''}${item.filename}</div>
+        <div class="list-sub">
+          <span class="dot ${item.decision}"></span>
+          <span>${tags.join(" · ")}</span>
+        </div>
+      `;
+      div.appendChild(img);
+      div.appendChild(meta);
+      return div;
+    }
+
     function renderSidebar() {
       const list = filteredItems();
       const sb = $("sidebar");
       sb.innerHTML = "";
       if (state.selectedIndex >= list.length) state.selectedIndex = Math.max(0, list.length - 1);
+      const selectedItem = list[state.selectedIndex];
 
-      list.forEach((item, idx) => {
-        const div = document.createElement("div");
-        div.className = "list-item" + (idx === state.selectedIndex ? " active" : "");
-        div.onclick = () => { state.selectedIndex = idx; renderAll(); };
+      let i = 0;
+      while (i < list.length) {
+        const cur = list[i];
+        if (cur.burst_id) {
+          const bid = cur.burst_id;
+          const startIdx = i;
+          const groupEntries = [];
+          while (i < list.length && list[i].burst_id === bid) {
+            groupEntries.push({ item: list[i], idx: i });
+            i++;
+          }
+          const isGroupActive = selectedItem && selectedItem.burst_id === bid;
+          const allDone = groupEntries.every((e) => !!e.item.reviewed);
+          const groupBox = document.createElement("div");
+          groupBox.className = "burst-group" + (isGroupActive ? " active" : "") + (allDone ? " done" : "");
 
-        const img = document.createElement("img");
-        img.loading = "lazy";
-        img.src = thumbUrl(item.path, 220);
+          const head = document.createElement("div");
+          head.className = "burst-group-head";
+          head.innerHTML = `<span>Serie ${bid} · ${groupEntries.length} Bilder</span><span>${allDone ? '<span style="color:var(--green);">✓</span>' : ''}</span>`;
+          head.onclick = () => { state.selectedIndex = startIdx; renderAll(); };
+          groupBox.appendChild(head);
 
-        const meta = document.createElement("div");
-        meta.className = "list-meta";
-        const tags = [];
-        if (item.burst_id) tags.push(item.burst_id);
-        tags.push(`S:${item.subject_sharpness}`);
-        if (item.misfocus) tags.push("Fehlfokus");
-        else if (item.blurry) tags.push("Unscharf");
-
-        meta.innerHTML = `
-          <div class="list-name">${item.reviewed ? '<span style="color:var(--green);margin-right:4px;">✓</span>' : ''}${item.filename}</div>
-          <div class="list-sub">
-            <span class="dot ${item.decision}"></span>
-            <span>${tags.join(" · ")}</span>
-          </div>
-        `;
-        div.appendChild(img);
-        div.appendChild(meta);
-        sb.appendChild(div);
-      });
+          for (const entry of groupEntries) {
+            groupBox.appendChild(renderSidebarItem(entry.item, entry.idx));
+          }
+          sb.appendChild(groupBox);
+        } else {
+          sb.appendChild(renderSidebarItem(cur, i));
+          i++;
+        }
+      }
     }
 
     function decisionLabel(d) {
@@ -1056,11 +1120,26 @@
 
       if (e.key === "ArrowRight" || e.key === "ArrowDown") {
         e.preventDefault();
-        state.selectedIndex = Math.min(list.length - 1, state.selectedIndex + 1);
+        if (state.filter === "bursts" && cur.burst_id) {
+          const nextIdx = list.findIndex((x, idx) => idx > state.selectedIndex && x.burst_id !== cur.burst_id);
+          if (nextIdx >= 0) state.selectedIndex = nextIdx;
+        } else {
+          state.selectedIndex = Math.min(list.length - 1, state.selectedIndex + 1);
+        }
         renderAll();
       } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
         e.preventDefault();
-        state.selectedIndex = Math.max(0, state.selectedIndex - 1);
+        if (state.filter === "bursts" && cur.burst_id) {
+          let idx = state.selectedIndex - 1;
+          while (idx >= 0 && list[idx].burst_id === cur.burst_id) idx--;
+          if (idx >= 0) {
+            const prevBid = list[idx].burst_id;
+            while (idx > 0 && list[idx - 1].burst_id === prevBid) idx--;
+            state.selectedIndex = idx;
+          }
+        } else {
+          state.selectedIndex = Math.max(0, state.selectedIndex - 1);
+        }
         renderAll();
       } else if (e.key === " ") {
         e.preventDefault();
