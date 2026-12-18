@@ -14,11 +14,11 @@ Schnelles, lokales Tool zum Importieren und Aussortieren von RAW- und JPEG-Fotos
 
 ## Nutzung für Freunde (ohne Python / ohne Installation)
 
-1. `PhotoCuller-Portable.zip` entpacken (z. B. in `Downloads\PhotoCuller` oder auf einen Stick).
+1. Unter **[Releases](https://github.com/schimaere/photo-culler/releases/latest)** die Datei **`PhotoCuller-Portable.zip`** herunterladen und entpacken (z. B. in `Downloads\PhotoCuller`).
 2. Im entpackten Ordner **`PhotoCuller.exe`** doppelklicken.
    > **Hinweis zu Windows SmartScreen / Smart App Control:** Da die `.exe` nicht kostenpflichtig digital signiert ist:
    > - Bei **Windows SmartScreen** (*"Windows protected your PC"*): Auf **More info** → **Run anyway** klicken.
-   > - Falls ein neuer Windows-11-PC **Smart App Control** aktiv hat und die `.exe` komplett blockiert: Stattdessen das GitHub-Repo herunterladen (**Code → Download ZIP**), entpacken und einfach **`setup_windows.bat`** doppelklicken – das richtet automatisch signiertes Python + alle Abhängigkeiten mit einem Klick ein (danach Start über **`start_culler.bat`**).
+   > - Falls ein neuer Windows-11-PC **Smart App Control** aktiv hat und die `.exe` komplett blockiert: Stattdessen oben auf dieser GitHub-Seite auf **Code → Download ZIP** klicken, entpacken und **`setup_windows.bat`** doppelklicken – das richtet automatisch signiertes Python + alle Abhängigkeiten mit einem Klick ein (danach Start über **`start_culler.bat`**).
 3. Kurz warten (~2–3 Sekunden), bis sich automatisch `http://127.0.0.1:8765` im Browser öffnet. Das schwarze **Console Window** während der Nutzung einfach offen lassen (zum Beenden schließen).
 4. **Ordner wählen oder importieren:**
    - Über **`+ Import`** direkt von SD-Karte importieren (Zielordner für Bilder/Videos lassen sich im Dialog einstellen; wer **kein Capture One** nutzt, deaktiviert einfach den Haken **`Capture One Modus`**).
