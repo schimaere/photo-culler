@@ -48,11 +48,13 @@ from app.paths import (
 )
 from app.preview import (
     SUPPORTED_EXTS,
+    apply_focus_peaking,
     get_preview_cache_dir,
     load_full_raw_image,
     load_oriented_preview,
     read_exif_exposure,
 )
+from app.sequence import build_sequence_jpeg_bytes
 from app.vision import ensure_models
 from app.xmp import read_xmp_decision, sidecar_path_for, write_xmp_decision
 
@@ -905,6 +907,7 @@ def get_exif_exposure(path: str = Query(...)) -> dict[str, Any]:
 def get_thumbnail(
     path: str = Query(...),
     size: int = Query(900, ge=150, le=2000),
+    peaking: bool = Query(False),
 ) -> Response:
     img_path = Path(path)
     if not img_path.is_file():
@@ -914,6 +917,8 @@ def get_thumbnail(
     img = load_oriented_preview(img_path, cache_dir=cache_dir)
     if max(img.size) > size:
         img.thumbnail((size, size), Image.Resampling.LANCZOS)
+    if peaking:
+        img = apply_focus_peaking(img)
 
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=86)
@@ -931,6 +936,7 @@ def get_focus_crop(
     y: float = Query(0.5, ge=0.0, le=1.0),
     size: int = Query(480, ge=150, le=1200),
     raw: bool = Query(False),
+    peaking: bool = Query(False),
 ) -> Response:
     """Return a 1:1 pixel crop centered on the normalized focus coordinate."""
     img_path = Path(path)
@@ -953,6 +959,8 @@ def get_focus_crop(
     bottom = min(h, top + size)
 
     crop = img.crop((left, top, right, bottom))
+    if peaking:
+        crop = apply_focus_peaking(crop)
     buf = io.BytesIO()
     crop.save(buf, format="JPEG", quality=92)
     return Response(
@@ -960,6 +968,49 @@ def get_focus_crop(
         media_type="image/jpeg",
         headers={"Cache-Control": "private, max-age=3600"},
     )
+
+
+def _get_burst_paths(burst_id: str) -> tuple[Path, list[Path]]:
+    with _state_lock:
+        folder_str = _scan_state["folder"]
+        members = [
+            Path(it["path"])
+            for it in _scan_state["items"]
+            if it.get("burst_id") == burst_id and Path(it["path"]).is_file()
+        ]
+    if not folder_str or len(members) < 2:
+        raise HTTPException(status_code=400, detail="Serie nicht gefunden oder hat weniger als 2 Bilder")
+    return Path(folder_str), members
+
+
+@app.get("/api/burst-sequence")
+def get_burst_sequence(burst_id: str = Query(...)) -> Response:
+    """Render a stroboscope action composite JPEG for a burst on demand."""
+    folder, members = _get_burst_paths(burst_id)
+    cache_dir = get_preview_cache_dir(CACHE_BASE, folder)
+    try:
+        jpeg_bytes = build_sequence_jpeg_bytes(members, cache_dir=cache_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Response(content=jpeg_bytes, media_type="image/jpeg")
+
+
+class SequenceSaveRequest(BaseModel):
+    burst_id: str
+
+
+@app.post("/api/burst-sequence/save")
+def save_burst_sequence(req: SequenceSaveRequest) -> dict[str, Any]:
+    """Generate and save a stroboscope composite JPEG into the current project folder."""
+    folder, members = _get_burst_paths(req.burst_id)
+    cache_dir = get_preview_cache_dir(CACHE_BASE, folder)
+    jpeg_bytes = build_sequence_jpeg_bytes(members, cache_dir=cache_dir)
+    safe_bid = re.sub(r"[^A-Za-z0-9_-]+", "_", req.burst_id)
+    out_path = folder / f"Sequenz_{safe_bid}.jpg"
+    tmp = out_path.with_suffix(".jpg.tmp")
+    tmp.write_bytes(jpeg_bytes)
+    os.replace(tmp, out_path)
+    return {"ok": True, "saved_path": str(out_path), "filename": out_path.name}
 
 
 def _run_browse_dialog_cli() -> None:

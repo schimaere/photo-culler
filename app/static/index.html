@@ -433,6 +433,70 @@
     }
     .update-banner.visible { display: flex; }
     .update-banner a { color: #9ec0ff; font-weight: 600; }
+    .modal-card.wide { width: min(1180px, 96vw); max-height: 92vh; }
+    .duel-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      min-height: 0;
+    }
+    .duel-card {
+      background: #0b0c0e;
+      border: 2px solid var(--border);
+      border-radius: 10px;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      cursor: pointer;
+      transition: border-color 0.12s, transform 0.08s;
+    }
+    .duel-card:hover { border-color: var(--accent); }
+    .duel-card img {
+      width: 100%;
+      height: clamp(280px, 56vh, 560px);
+      object-fit: contain;
+      background: #000;
+      border-radius: 6px;
+    }
+    .rank-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+      gap: 10px;
+    }
+    .rank-item {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+    }
+    .rank-item.top10 { border-color: var(--green); }
+    .rank-item img {
+      width: 100%;
+      height: 130px;
+      object-fit: cover;
+      border-radius: 5px;
+      background: #000;
+    }
+    .flip-stage {
+      background: #0b0c0e;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 8px;
+      min-height: 360px;
+    }
+    .flip-stage img {
+      max-width: 100%;
+      max-height: 62vh;
+      object-fit: contain;
+    }
     .action-row { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
     .btn-best.active { background: #1e6b43; border-color: var(--green); }
     .btn-dup.active { background: #6b5916; border-color: var(--yellow); }
@@ -664,6 +728,8 @@
     </span>
     <div class="spacer"></div>
     <button id="undoBtn" title="Letzte Aktion rückgängig (Ctrl+Z)" disabled>↶ Undo</button>
+    <button id="openTournamentBtn" title="1-gegen-1-Turnier für deine Top-10-Highlights" disabled>🏆 Turnier</button>
+    <button id="togglePeakingBtn" title="Focus Peaking wie bei Sony: scharfe Kanten grün hervorheben (F)">Focus Peaking (F)</button>
     <button id="toggleFocusBtn" title="Messpunkt / Gesicht im Bild anzeigen">Fokus-Punkt: An</button>
     <button id="resetFocusBtn" title="Auf automatisch erkannten Fokus zurücksetzen (R)" disabled data-i18n="autoFocusBtn">Auto-Fokus (R)</button>
     <button id="toggleRawZoomBtn" title="Beim Zoomen echte 24-MP-RAW-Daten statt Kamera-Preview laden (Q)">RAW-Zoom (24 MP): Aus</button>
@@ -706,6 +772,7 @@
     <span><kbd>Shift+1</kbd> <span data-i18n="kbdShift1">Beste (Rest Rot)</span></span>
     <span><kbd>Space</kbd> <span data-i18n="kbdCrop">100%-Crop</span></span>
     <span><kbd>Q</kbd> RAW-Zoom</span>
+    <span><kbd>F</kbd> Peaking</span>
     <span><kbd>R</kbd> <span data-i18n="kbdReset">Auto-Fokus</span></span>
     <span><kbd>E</kbd> <span data-i18n="kbdDone">Erledigt ✓</span></span>
     <span><kbd>P</kbd> Pin A</span>
@@ -777,6 +844,89 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="flipbookModal">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <b id="flipbookTitle">Daumenkino</b>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <label style="font-size:12px;color:var(--muted);">
+            FPS:
+            <select id="flipbookFps">
+              <option value="2">2 fps</option>
+              <option value="4" selected>4 fps</option>
+              <option value="6">6 fps</option>
+              <option value="10">10 fps</option>
+            </select>
+          </label>
+          <button id="closeFlipbookBtn">Schließen</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div class="flip-stage">
+          <img id="flipbookImg" src="" alt="Flipbook Frame" />
+        </div>
+        <div class="import-row" style="justify-content:space-between;">
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button id="flipPrevBtn">◀</button>
+            <button class="primary" id="flipPlayBtn">⏸ Pause (Space)</button>
+            <button id="flipNextBtn">▶</button>
+            <span class="badge" id="flipFrameBadge"></span>
+          </div>
+          <input id="flipSlider" type="range" min="0" max="1" value="0" style="flex:1;min-width:160px;" />
+          <div style="display:flex;gap:6px;">
+            <button class="primary" id="flipBestYellowBtn">Beste (Rest Gelb)</button>
+            <button class="success" id="flipBestRedBtn">Beste (Rest Rot)</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="sequenceModal">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <b id="sequenceTitle">Sequenz-Stroboskop</b>
+        <button id="closeSequenceBtn">Schließen</button>
+      </div>
+      <div class="modal-body">
+        <div class="flip-stage" id="sequenceStage">
+          <span class="stats">Berechne Sequenz-Bild (Ausrichtung &amp; Bewegungs-Phasen)…</span>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span class="stats" id="sequenceHint" style="margin-right:auto;">Kombiniert alle Bewegungsphasen der Serie auf einem sauberen Hintergrund.</span>
+        <button id="closeSequenceFootBtn">Schließen</button>
+        <button class="success" id="saveSequenceBtn" disabled>💾 Im Projektordner speichern</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="tournamentModal">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <b>🏆 Best-of Turnier (1-gegen-1)</b>
+          <select id="tourneyPoolSelect">
+            <option value="best">Favoriten Grün</option>
+            <option value="nonreject">Alle ohne Rot</option>
+          </select>
+          <span class="badge" id="tourneyRoundBadge">Runde 0</span>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button id="tourneyToggleRankBtn">Rangliste / Top 10</button>
+          <button id="tourneyResetBtn">Reset</button>
+          <button id="closeTourneyBtn">Schließen</button>
+        </div>
+      </div>
+      <div class="modal-body" id="tourneyBody"></div>
+      <div class="modal-foot" id="tourneyFoot">
+        <span class="stats" style="margin-right:auto;">Tasten: <kbd>←</kbd> Links gewinnt · <kbd>→</kbd> Rechts gewinnt · <kbd>↓</kbd> Überspringen</span>
+        <button id="tourneySkipBtn">Überspringen (↓)</button>
+        <button class="success" id="tourneyApplyTopBtn" style="display:none;">Top 10 als Grün (Rest Gelb)</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     const state = {
       folder: "",
@@ -785,6 +935,7 @@
       selectedIndex: 0,
       cropMode: false,
       rawZoom: false,
+      focusPeaking: false,
       showFocusMarker: true,
       onlyOpen: false,
       burstCompareMode: false,
@@ -903,6 +1054,11 @@
         toastPinned: "Als Bild A angepinnt ({name}) — wähle ein zweites Bild & drücke V.",
         toastCacheCleared: "Preview-Cache geleert ({mb} MB frei, Bewertungen behalten).",
         updateAvail: "Neue Version v{ver} verfügbar (aktuell v{cur})",
+        flipbookBtn: "▶ Daumenkino",
+        sequenceBtn: "⚡ Sequenz-Bild",
+        peakingOn: "Focus Peaking: An (F)",
+        peakingOff: "Focus Peaking (F)",
+        tourneyBtn: "🏆 Turnier",
       },
       en: {
         browseBtn: "Folder…",
@@ -1002,6 +1158,11 @@
         toastPinned: "Pinned as Photo A ({name}) — pick another photo & press V.",
         toastCacheCleared: "Preview cache cleared ({mb} MB freed, ratings kept).",
         updateAvail: "New version v{ver} available (current v{cur})",
+        flipbookBtn: "▶ Flipbook",
+        sequenceBtn: "⚡ Sequence",
+        peakingOn: "Focus Peaking: On (F)",
+        peakingOff: "Focus Peaking (F)",
+        tourneyBtn: "🏆 Tournament",
       },
     };
 
@@ -1025,6 +1186,8 @@
       });
       $("toggleFocusBtn").textContent = state.showFocusMarker ? t("focusOn") : t("focusOff");
       $("toggleRawZoomBtn").textContent = state.rawZoom ? t("rawOn") : t("rawOff");
+      $("togglePeakingBtn").textContent = state.focusPeaking ? t("peakingOn") : t("peakingOff");
+      $("openTournamentBtn").textContent = t("tourneyBtn");
       applyCaptureOneModeUi();
     }
 
@@ -1171,6 +1334,7 @@
       fdBtn.className = state.folderDone ? "success" : "";
       fdBtn.textContent = state.folderDone ? t("folderDone") : t("folderMarkDone");
       $("undoBtn").disabled = state.undoCount <= 0;
+      $("openTournamentBtn").disabled = state.items.length < 2;
 
       const pinWrap = $("pinBadgeWrap");
       const pinnedItem = state.pinnedPath ? state.items.find((i) => i.path === state.pinnedPath) : null;
@@ -1184,8 +1348,9 @@
       }
     }
 
-    function thumbUrl(path, size = 400) {
-      return `/api/thumb?path=${encodeURIComponent(path)}&size=${size}`;
+    function thumbUrl(path, size = 400, allowPeaking = true) {
+      const pk = (allowPeaking && state.focusPeaking) ? "&peaking=1" : "";
+      return `/api/thumb?path=${encodeURIComponent(path)}&size=${size}${pk}`;
     }
 
     function clamp01(v) {
@@ -1207,7 +1372,8 @@
     function cropUrl(item, size = 480) {
       const f = activeFocus(item);
       const reqSize = state.rawZoom ? Math.min(1200, Math.round(size * 1.6)) : size;
-      return `/api/crop?path=${encodeURIComponent(item.path)}&x=${f.x.toFixed(4)}&y=${f.y.toFixed(4)}&size=${reqSize}&raw=${state.rawZoom ? 1 : 0}`;
+      const pk = state.focusPeaking ? "&peaking=1" : "";
+      return `/api/crop?path=${encodeURIComponent(item.path)}&x=${f.x.toFixed(4)}&y=${f.y.toFixed(4)}&size=${reqSize}&raw=${state.rawZoom ? 1 : 0}${pk}`;
     }
 
     function renderSidebarItem(item, idx) {
@@ -1221,7 +1387,7 @@
 
       const img = document.createElement("img");
       img.loading = "lazy";
-      img.src = thumbUrl(item.path, 220);
+      img.src = thumbUrl(item.path, 220, false);
 
       const meta = document.createElement("div");
       meta.className = "list-meta";
@@ -1747,6 +1913,8 @@
             <b>${t("series")} ${cur.burst_id}</b>
             <span class="badge">${burstMembers.length} ${t("similarPhotos")}</span>
             <button class="${allReviewed ? 'success' : ''}" id="burstDoneBtn">${allReviewed ? t("doneCheck") : t("markDoneE")}</button>
+            <button id="openFlipbookBtn">${t("flipbookBtn")}</button>
+            <button id="openSequenceBtn">${t("sequenceBtn")}</button>
             ${canMerge ? `<button id="mergeBurstBtn">${t("mergePrev")}</button>` : ''}
             <span class="stats">${state.cropMode ? t("zoomHint") : t("clickHint")}</span>
           </div>
@@ -1755,6 +1923,8 @@
         const exitBtn = $("exitBurstCompareBtn");
         if (exitBtn) exitBtn.onclick = () => { state.burstCompareMode = false; renderStage(); };
         $("burstDoneBtn").onclick = () => toggleReviewed(cur, false);
+        $("openFlipbookBtn").onclick = () => openFlipbook(cur.burst_id, burstMembers);
+        $("openSequenceBtn").onclick = () => openSequenceModal(cur.burst_id);
         const mergeBtn = $("mergeBurstBtn");
         if (mergeBtn) mergeBtn.onclick = () => mergeBurstWithPrevious(cur);
         const grid = $("burstGrid");
@@ -2016,6 +2186,14 @@
       if (state.rawZoom && state.filter === "bursts") state.cropMode = true;
       renderStage();
     }
+    function toggleFocusPeaking() {
+      state.focusPeaking = !state.focusPeaking;
+      const btn = $("togglePeakingBtn");
+      btn.textContent = state.focusPeaking ? t("peakingOn") : t("peakingOff");
+      btn.className = state.focusPeaking ? "success" : "";
+      renderStage();
+    }
+    $("togglePeakingBtn").onclick = toggleFocusPeaking;
     $("toggleRawZoomBtn").onclick = toggleRawZoom;
     $("resetFocusBtn").onclick = () => { state.customFocus = null; renderStage(); };
     $("toggleCropBtn").onclick = () => { state.cropMode = !state.cropMode; renderStage(); };
@@ -2065,6 +2243,26 @@
     };
 
     document.addEventListener("keydown", (e) => {
+      if ($("flipbookModal").classList.contains("open")) {
+        if (e.key === "Escape") closeFlipbook();
+        else if (e.key === " ") { e.preventDefault(); toggleFlipPlay(); }
+        else if (e.key === "ArrowRight") { e.preventDefault(); stepFlipFrame(1); }
+        else if (e.key === "ArrowLeft") { e.preventDefault(); stepFlipFrame(-1); }
+        return;
+      }
+      if ($("sequenceModal").classList.contains("open")) {
+        if (e.key === "Escape") $("sequenceModal").classList.remove("open");
+        return;
+      }
+      if ($("tournamentModal").classList.contains("open")) {
+        if (e.key === "Escape") $("tournamentModal").classList.remove("open");
+        else if (!tourneyState.showRank) {
+          if (e.key === "ArrowLeft") { e.preventDefault(); recordTourneyWin(0); }
+          else if (e.key === "ArrowRight") { e.preventDefault(); recordTourneyWin(1); }
+          else if (e.key === "ArrowDown") { e.preventDefault(); pickNextTourneyPair(); renderTourney(); }
+        }
+        return;
+      }
       if ($("importModal").classList.contains("open")) {
         if (e.key === "Escape") $("importModal").classList.remove("open");
         return;
@@ -2137,6 +2335,8 @@
         toggleReviewed(cur, true);
       } else if (e.key.toLowerCase() === "q") {
         toggleRawZoom();
+      } else if (e.key.toLowerCase() === "f") {
+        toggleFocusPeaking();
       } else if (e.key.toLowerCase() === "p") {
         pinPhotoA(cur);
       } else if (e.key.toLowerCase() === "v" && state.pinnedPath) {
@@ -2480,6 +2680,316 @@
       }
     };
     $("closeUpdateBannerBtn").onclick = () => $("updateBanner").classList.remove("visible");
+
+    // --- Flipbook Player ---
+    const flipState = { burstId: null, members: [], idx: 0, playing: false, timer: null };
+
+    function renderFlipFrame() {
+      const m = flipState.members[flipState.idx];
+      if (!m) return;
+      $("flipbookImg").src = thumbUrl(m.path, 1200, true);
+      $("flipFrameBadge").textContent = `${flipState.idx + 1} / ${flipState.members.length} — ${m.filename} (S:${m.subject_sharpness})`;
+      $("flipSlider").value = String(flipState.idx);
+    }
+
+    function stopFlipTimer() {
+      clearInterval(flipState.timer);
+      flipState.timer = null;
+      flipState.playing = false;
+      $("flipPlayBtn").textContent = "▶ Play (Space)";
+    }
+
+    function startFlipTimer() {
+      stopFlipTimer();
+      const fps = Math.max(1, Number($("flipbookFps").value) || 4);
+      flipState.playing = true;
+      $("flipPlayBtn").textContent = "⏸ Pause (Space)";
+      flipState.timer = setInterval(() => {
+        flipState.idx = (flipState.idx + 1) % flipState.members.length;
+        renderFlipFrame();
+      }, Math.round(1000 / fps));
+    }
+
+    function toggleFlipPlay() {
+      if (flipState.playing) stopFlipTimer();
+      else startFlipTimer();
+    }
+
+    function stepFlipFrame(delta) {
+      stopFlipTimer();
+      const n = flipState.members.length;
+      if (!n) return;
+      flipState.idx = (flipState.idx + delta + n) % n;
+      renderFlipFrame();
+    }
+
+    function openFlipbook(burstId, members) {
+      if (!members || !members.length) return;
+      flipState.burstId = burstId;
+      flipState.members = members;
+      flipState.idx = 0;
+      $("flipbookTitle").textContent = `${t("flipbookBtn")} — ${t("series")} ${burstId}`;
+      $("flipSlider").max = String(Math.max(0, members.length - 1));
+      for (const m of members) {
+        const im = new Image();
+        im.src = thumbUrl(m.path, 1200, true);
+      }
+      $("flipbookModal").classList.add("open");
+      renderFlipFrame();
+      startFlipTimer();
+    }
+
+    function closeFlipbook() {
+      stopFlipTimer();
+      $("flipbookModal").classList.remove("open");
+    }
+
+    $("closeFlipbookBtn").onclick = closeFlipbook;
+    $("flipPlayBtn").onclick = toggleFlipPlay;
+    $("flipPrevBtn").onclick = () => stepFlipFrame(-1);
+    $("flipNextBtn").onclick = () => stepFlipFrame(1);
+    $("flipbookFps").onchange = () => { if (flipState.playing) startFlipTimer(); };
+    $("flipSlider").oninput = (e) => { stopFlipTimer(); flipState.idx = Number(e.target.value) || 0; renderFlipFrame(); };
+    $("flipBestYellowBtn").onclick = async () => {
+      const m = flipState.members[flipState.idx];
+      if (!m) return;
+      closeFlipbook();
+      await pickBurstBest(flipState.burstId, m.path, false);
+    };
+    $("flipBestRedBtn").onclick = async () => {
+      const m = flipState.members[flipState.idx];
+      if (!m) return;
+      closeFlipbook();
+      await pickBurstBest(flipState.burstId, m.path, true);
+    };
+
+    // --- Sequence Stroboscope Modal ---
+    let _activeSeqBurstId = null;
+
+    async function openSequenceModal(burstId) {
+      _activeSeqBurstId = burstId;
+      $("sequenceTitle").textContent = `${t("sequenceBtn")} — ${t("series")} ${burstId}`;
+      $("sequenceStage").innerHTML = `<span class="stats">Berechne Sequenz-Bild (Ausrichtung &amp; Bewegungs-Phasen)…</span>`;
+      $("saveSequenceBtn").disabled = true;
+      $("sequenceModal").classList.add("open");
+      try {
+        const res = await fetch(`/api/burst-sequence?burst_id=${encodeURIComponent(burstId)}`);
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          $("sequenceStage").innerHTML = `<span class="stats" style="color:var(--red);">Fehler: ${err.detail || res.statusText}</span>`;
+          return;
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        $("sequenceStage").innerHTML = `<img src="${url}" alt="Sequence Composite" />`;
+        $("saveSequenceBtn").disabled = false;
+      } catch (err) {
+        $("sequenceStage").innerHTML = `<span class="stats" style="color:var(--red);">Fehler beim Berechnen.</span>`;
+      }
+    }
+
+    $("closeSequenceBtn").onclick = () => $("sequenceModal").classList.remove("open");
+    $("closeSequenceFootBtn").onclick = () => $("sequenceModal").classList.remove("open");
+    $("saveSequenceBtn").onclick = async () => {
+      if (!_activeSeqBurstId) return;
+      $("saveSequenceBtn").disabled = true;
+      const res = await fetch("/api/burst-sequence/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ burst_id: _activeSeqBurstId }),
+      });
+      $("saveSequenceBtn").disabled = false;
+      if (res.ok) {
+        const d = await res.json();
+        showToast(`Sequenz gespeichert: ${d.filename}`);
+      } else {
+        showToast("Speichern fehlgeschlagen.");
+      }
+    };
+
+    // --- Best-of 1v1 Elo Tournament ---
+    const tourneyState = {
+      pool: "best",
+      scores: {}, // path -> { elo, matches, wins }
+      rounds: 0,
+      pair: null,
+      showRank: false,
+    };
+
+    function tourneyStorageKey() {
+      return `photo_culler_tourney::${state.folder}::${tourneyState.pool}`;
+    }
+
+    function getTourneyCandidates() {
+      if (tourneyState.pool === "best") {
+        const bests = state.items.filter((i) => i.decision === "best");
+        if (bests.length >= 2) return bests;
+      }
+      return state.items.filter((i) => i.decision !== "reject");
+    }
+
+    function loadTourneyScores(candidates) {
+      let saved = null;
+      try { saved = JSON.parse(localStorage.getItem(tourneyStorageKey()) || "null"); } catch (_) {}
+      tourneyState.scores = (saved && saved.scores) ? saved.scores : {};
+      tourneyState.rounds = (saved && saved.rounds) ? saved.rounds : 0;
+      for (const c of candidates) {
+        if (!tourneyState.scores[c.path]) {
+          tourneyState.scores[c.path] = { elo: 1500, matches: 0, wins: 0 };
+        }
+      }
+    }
+
+    function saveTourneyScores() {
+      try {
+        localStorage.setItem(tourneyStorageKey(), JSON.stringify({
+          scores: tourneyState.scores,
+          rounds: tourneyState.rounds,
+        }));
+      } catch (_) {}
+    }
+
+    function pickNextTourneyPair() {
+      const cands = getTourneyCandidates();
+      if (cands.length < 2) { tourneyState.pair = null; return; }
+      const sorted = [...cands].sort((a, b) => {
+        const sa = tourneyState.scores[a.path] || { matches: 0, elo: 1500 };
+        const sb = tourneyState.scores[b.path] || { matches: 0, elo: 1500 };
+        return sa.matches - sb.matches || Math.random() - 0.5;
+      });
+      const first = sorted[0];
+      const fElo = (tourneyState.scores[first.path] || { elo: 1500 }).elo;
+      const others = sorted.slice(1).sort((a, b) => {
+        const da = Math.abs(((tourneyState.scores[a.path] || { elo: 1500 }).elo) - fElo);
+        const db = Math.abs(((tourneyState.scores[b.path] || { elo: 1500 }).elo) - fElo);
+        return da - db;
+      });
+      const second = others[Math.floor(Math.random() * Math.min(3, others.length))];
+      tourneyState.pair = Math.random() < 0.5 ? [first, second] : [second, first];
+    }
+
+    function recordTourneyWin(winnerSide) {
+      if (!tourneyState.pair) return;
+      const [left, right] = tourneyState.pair;
+      const sL = tourneyState.scores[left.path];
+      const sR = tourneyState.scores[right.path];
+      const expL = 1 / (1 + Math.pow(10, (sR.elo - sL.elo) / 400));
+      const K = 32;
+      const scoreL = winnerSide === 0 ? 1 : 0;
+      sL.elo = Math.round(sL.elo + K * (scoreL - expL));
+      sR.elo = Math.round(sR.elo + K * ((1 - scoreL) - (1 - expL)));
+      sL.matches += 1;
+      sR.matches += 1;
+      if (winnerSide === 0) sL.wins += 1; else sR.wins += 1;
+      tourneyState.rounds += 1;
+      saveTourneyScores();
+      pickNextTourneyPair();
+      renderTourney();
+    }
+
+    function renderTourney() {
+      const body = $("tourneyBody");
+      const cands = getTourneyCandidates();
+      $("tourneyRoundBadge").textContent = `Runde ${tourneyState.rounds} · ${cands.length} Bilder`;
+      $("tourneyToggleRankBtn").textContent = tourneyState.showRank ? "← Weiter im Duell" : "Rangliste / Top 10";
+      $("tourneySkipBtn").style.display = tourneyState.showRank ? "none" : "inline-block";
+      $("tourneyApplyTopBtn").style.display = tourneyState.showRank ? "inline-block" : "none";
+
+      if (cands.length < 2) {
+        body.innerHTML = `<div class="stats">Mindestens 2 Bilder im gewählten Pool nötig.</div>`;
+        return;
+      }
+
+      if (tourneyState.showRank) {
+        const ranked = [...cands].sort((a, b) => (tourneyState.scores[b.path]?.elo || 1500) - (tourneyState.scores[a.path]?.elo || 1500));
+        body.innerHTML = `<div class="rank-list" id="tourneyRankList"></div>`;
+        const rl = $("tourneyRankList");
+        ranked.slice(0, 30).forEach((it, idx) => {
+          const sc = tourneyState.scores[it.path] || { elo: 1500, wins: 0, matches: 0 };
+          const card = document.createElement("div");
+          card.className = "rank-item" + (idx < 10 ? " top10" : "");
+          card.innerHTML = `
+            <img src="${thumbUrl(it.path, 420, false)}" loading="lazy" />
+            <div style="display:flex;justify-content:space-between;">
+              <b>#${idx + 1} ${it.filename}</b>
+              <span class="badge ${idx < 10 ? 'green' : ''}">${sc.elo}</span>
+            </div>
+            <span class="stats">${sc.wins} Siege / ${sc.matches} Duelle</span>
+          `;
+          rl.appendChild(card);
+        });
+        return;
+      }
+
+      if (!tourneyState.pair) pickNextTourneyPair();
+      const [left, right] = tourneyState.pair;
+      body.innerHTML = `
+        <div class="duel-grid">
+          <div class="duel-card" id="duelLeft">
+            <img src="${thumbUrl(left.path, 1200, false)}" />
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;">
+              <b>← ${left.filename}</b>
+              <span class="badge">Elo ${tourneyState.scores[left.path].elo} · S:${left.subject_sharpness}</span>
+            </div>
+          </div>
+          <div class="duel-card" id="duelRight">
+            <img src="${thumbUrl(right.path, 1200, false)}" />
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;">
+              <b>${right.filename} →</b>
+              <span class="badge">Elo ${tourneyState.scores[right.path].elo} · S:${right.subject_sharpness}</span>
+            </div>
+          </div>
+        </div>
+      `;
+      $("duelLeft").onclick = () => recordTourneyWin(0);
+      $("duelRight").onclick = () => recordTourneyWin(1);
+    }
+
+    function openTournament() {
+      const bestCount = state.items.filter((i) => i.decision === "best").length;
+      tourneyState.pool = bestCount >= 2 ? "best" : "nonreject";
+      $("tourneyPoolSelect").value = tourneyState.pool;
+      tourneyState.showRank = false;
+      const cands = getTourneyCandidates();
+      loadTourneyScores(cands);
+      pickNextTourneyPair();
+      $("tournamentModal").classList.add("open");
+      renderTourney();
+    }
+
+    $("openTournamentBtn").onclick = openTournament;
+    $("closeTourneyBtn").onclick = () => $("tournamentModal").classList.remove("open");
+    $("tourneyPoolSelect").onchange = (e) => {
+      tourneyState.pool = e.target.value;
+      tourneyState.showRank = false;
+      loadTourneyScores(getTourneyCandidates());
+      pickNextTourneyPair();
+      renderTourney();
+    };
+    $("tourneyToggleRankBtn").onclick = () => { tourneyState.showRank = !tourneyState.showRank; renderTourney(); };
+    $("tourneySkipBtn").onclick = () => { pickNextTourneyPair(); renderTourney(); };
+    $("tourneyResetBtn").onclick = () => {
+      if (!confirm("Turnier-Wertung für diesen Ordner zurücksetzen?")) return;
+      localStorage.removeItem(tourneyStorageKey());
+      loadTourneyScores(getTourneyCandidates());
+      pickNextTourneyPair();
+      tourneyState.showRank = false;
+      renderTourney();
+    };
+    $("tourneyApplyTopBtn").onclick = async () => {
+      const cands = getTourneyCandidates();
+      const ranked = [...cands].sort((a, b) => (tourneyState.scores[b.path]?.elo || 1500) - (tourneyState.scores[a.path]?.elo || 1500));
+      const topSet = new Set(ranked.slice(0, 10).map((i) => i.path));
+      if (!confirm(`Top ${Math.min(10, ranked.length)} als Grün (5★) behalten und übrige ${Math.max(0, ranked.length - 10)} Bilder im Pool auf Gelb (Duplikat) setzen?`)) return;
+      for (const it of ranked) {
+        const nextDec = topSet.has(it.path) ? "best" : "duplicate";
+        if (it.decision !== nextDec) {
+          await setDecision(it, nextDec);
+        }
+      }
+      $("tournamentModal").classList.remove("open");
+      showToast(`Top ${Math.min(10, ranked.length)} aus dem Turnier übernommen!`);
+    };
 
     $("startImportBtn").onclick = startImportCopy;
     $("langToggleBtn").onclick = () => {

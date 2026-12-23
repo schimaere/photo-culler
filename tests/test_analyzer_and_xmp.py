@@ -467,6 +467,42 @@ class TestAnalyzerAndXmp(unittest.TestCase):
             finally:
                 main_mod.CACHE_BASE = orig_cache
 
+    def test_focus_peaking_and_sequence_composite(self) -> None:
+        import numpy as np
+        from app.preview import apply_focus_peaking
+        from app.sequence import build_sequence_composite
+
+        # Sharp vertical stripes should trigger green peaking pixels
+        sharp = Image.new("RGB", (200, 120), (30, 30, 30))
+        d = ImageDraw.Draw(sharp)
+        for x in range(20, 180, 20):
+            d.rectangle([x, 20, x + 8, 100], fill=(240, 240, 240))
+        peaked = apply_focus_peaking(sharp)
+        p_arr = np.asarray(peaked)
+        # Green channel should exceed red significantly along peaked edges
+        self.assertGreater(int(np.sum((p_arr[:, :, 1].astype(int) - p_arr[:, :, 0].astype(int)) > 80)), 50)
+
+        # Flat image should remain unchanged
+        flat = Image.new("RGB", (100, 100), (80, 80, 80))
+        self.assertEqual(np.asarray(apply_focus_peaking(flat)).tolist(), np.asarray(flat).tolist())
+
+        # Sequence stroboscope: moving bright square at 3 x positions on static background
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            paths = []
+            positions = [30, 110, 190]
+            for idx, xpos in enumerate(positions):
+                im = Image.new("RGB", (260, 140), (40, 50, 60))
+                ImageDraw.Draw(im).rectangle([xpos, 40, xpos + 30, 100], fill=(245, 220, 40))
+                p = tmp / f"seq_{idx}.jpg"
+                im.save(p, quality=95)
+                paths.append(p)
+            comp = build_sequence_composite(paths)
+            c_arr = np.asarray(comp)
+            for xpos in positions:
+                patch_mean = float(np.mean(c_arr[55:85, xpos + 5 : xpos + 25, 0]))
+                self.assertGreater(patch_mean, 160.0)
+
 
 if __name__ == "__main__":
     unittest.main()

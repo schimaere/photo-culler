@@ -11,7 +11,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
+import cv2
 import exifread
+import numpy as np
 import rawpy
 from PIL import Image, ImageOps
 
@@ -360,3 +362,28 @@ def load_full_raw_image(path: Path) -> Image.Image:
         while len(_full_raw_cache) > _FULL_RAW_CACHE_MAX:
             _full_raw_cache.popitem(last=False)
     return img
+
+
+def apply_focus_peaking(
+    img: Image.Image,
+    color: tuple[int, int, int] = (57, 255, 20),
+) -> Image.Image:
+    """Highlight the sharpest in-focus edges Sony-style (neon green overlay)."""
+    rgb = np.asarray(img.convert("RGB"), dtype=np.uint8)
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    smooth = cv2.GaussianBlur(gray, (3, 3), 0.6)
+    gx = cv2.Sobel(smooth, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(smooth, cv2.CV_32F, 0, 1, ksize=3)
+    mag = np.sqrt(gx * gx + gy * gy)
+
+    # Adaptive high-edge threshold with absolute floor so soft/blurry shots don't falsely peak
+    p97 = float(np.percentile(mag, 97.0))
+    thresh = max(48.0, p97 * 0.85)
+    mask = mag >= thresh
+    if not np.any(mask):
+        return img
+
+    out = rgb.astype(np.float32)
+    peak_col = np.array(color, dtype=np.float32)
+    out[mask] = out[mask] * 0.22 + peak_col * 0.78
+    return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))

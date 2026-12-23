@@ -73,6 +73,7 @@ If Windows 11 Smart App Control blocks unsigned executables, running via officia
 | `Shift+1` | Pick current shot as Best in burst (rest Red) |
 | `Space` | Toggle 100% focus crop in main view |
 | `Q` | Toggle full 24 MP RAW zoom |
+| `F` | Toggle Sony-style Focus Peaking overlay |
 | `Click / Drag` | Set custom focus point / pan while zoomed |
 | `R` | Reset to auto-detected focus point |
 | `E` | Mark photo / burst as done (`✓`) |
