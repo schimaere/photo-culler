@@ -53,6 +53,7 @@ class SubjectDetection:
     confidence: float
     face_visibility: float  # 0.0 (back of head) .. 1.0 (clear frontal face)
     label: Optional[str] = None
+    eyes_open: Optional[bool] = None
 
 
 def ensure_models() -> tuple[bool, bool, bool]:
@@ -106,6 +107,68 @@ def _get_yunet() -> Optional[cv2.FaceDetectorYN]:
     return det
 
 
+def _get_eye_cascade() -> Optional[cv2.CascadeClassifier]:
+    cas = getattr(_thread_local, "eye_cascade", None)
+    if cas is None:
+        xml_path = Path(cv2.data.haarcascades) / "haarcascade_eye.xml"
+        if xml_path.is_file():
+            loaded = cv2.CascadeClassifier(str(xml_path))
+            if not loaded.empty():
+                cas = loaded
+                _thread_local.eye_cascade = cas
+    return cas
+
+
+def _estimate_eyes_open(
+    bgr: np.ndarray,
+    fx: float,
+    fy: float,
+    fw: float,
+    fh: float,
+    re_x: float,
+    re_y: float,
+    le_x: float,
+    le_y: float,
+    score: float,
+) -> Optional[bool]:
+    """Conservative blink check on large frontal faces using Haar eye cascade + landmark contrast."""
+    if fw < 72 or fh < 72 or score < 0.72:
+        return None
+    h, w = bgr.shape[:2]
+    x0 = max(0, int(round(fx)))
+    y0 = max(0, int(round(fy)))
+    x1 = min(w, int(round(fx + fw)))
+    y1 = min(h, int(round(fy + fh * 0.6)))
+    if x1 - x0 < 48 or y1 - y0 < 32:
+        return None
+
+    upper_gray = cv2.cvtColor(bgr[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+    cas = _get_eye_cascade()
+    if cas is not None:
+        min_w = max(12, int(fw * 0.12))
+        min_h = max(8, int(fh * 0.08))
+        eyes = cas.detectMultiScale(upper_gray, scaleFactor=1.1, minNeighbors=3, minSize=(min_w, min_h))
+        if len(eyes) >= 1:
+            return True
+
+    # Fallback: check vertical contrast right on YuNet's two eye landmarks
+    stds: list[float] = []
+    pw = max(6, int(fw * 0.11))
+    ph = max(4, int(fh * 0.06))
+    full_gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    for ex, ey in ((re_x, re_y), (le_x, le_y)):
+        ex0 = max(0, int(round(ex)) - pw)
+        ey0 = max(0, int(round(ey)) - ph)
+        ex1 = min(w, int(round(ex)) + pw)
+        ey1 = min(h, int(round(ey)) + ph)
+        patch = full_gray[ey0:ey1, ex0:ex1]
+        if patch.size >= 36:
+            stds.append(float(np.std(patch)))
+    if len(stds) == 2 and max(stds) < 14.0:
+        return False
+    return None
+
+
 def _iou(a: list[float], b: list[float]) -> float:
     ax1, ay1, aw, ah = a
     bx1, by1, bw, bh = b
@@ -118,7 +181,7 @@ def _iou(a: list[float], b: list[float]) -> float:
     return inter / union if union > 0 else 0.0
 
 
-def _detect_faces_yunet(bgr: np.ndarray) -> list[tuple[list[float], float]]:
+def _detect_faces_yunet(bgr: np.ndarray) -> list[tuple[list[float], float, Optional[bool]]]:
     det = _get_yunet()
     if det is None:
         return []
@@ -131,7 +194,7 @@ def _detect_faces_yunet(bgr: np.ndarray) -> list[tuple[list[float], float]]:
     if raw is None or len(raw) == 0:
         return []
 
-    out: list[tuple[list[float], float]] = []
+    out: list[tuple[list[float], float, Optional[bool]]] = []
     for row in raw:
         fx, fy, fw, fh = float(row[0]), float(row[1]), float(row[2]), float(row[3])
         score = float(row[14])
@@ -139,7 +202,12 @@ def _detect_faces_yunet(bgr: np.ndarray) -> list[tuple[list[float], float]]:
         ny = max(0.0, min(1.0, fy / h))
         nw = max(0.01, min(1.0 - nx, fw / w))
         nh = max(0.01, min(1.0 - ny, fh / h))
-        out.append(([nx, ny, nw, nh], score))
+        eyes_open = _estimate_eyes_open(
+            bgr, fx, fy, fw, fh,
+            float(row[4]), float(row[5]), float(row[6]), float(row[7]),
+            score,
+        )
+        out.append(([nx, ny, nw, nh], score, eyes_open))
     return out
 
 
@@ -345,8 +413,9 @@ def detect_subjects(
             head_box=[round(v, 4) for v in fbox],
             confidence=round(score, 3),
             face_visibility=round(min(1.0, 0.70 + 0.30 * score), 3),
+            eyes_open=eyes_open,
         )
-        for fbox, score in raw_faces
+        for fbox, score, eyes_open in raw_faces
     ]
 
     blob_info = _letterbox_blob(bgr)

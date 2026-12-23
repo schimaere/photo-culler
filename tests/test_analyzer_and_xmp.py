@@ -12,11 +12,18 @@ from PIL import Image, ImageDraw, ImageFilter
 from app.analyzer import (
     PhotoMetrics,
     analyze_image,
+    compute_histogram_and_clipping,
     group_and_suggest,
     merge_burst_with_previous,
     split_burst_items,
 )
-from app.preview import _extract_iso, _format_aperture, _format_shutter_speed
+from app.preview import (
+    _extract_iso,
+    _format_aperture,
+    _format_exposure_bias,
+    _format_focal_length,
+    _format_shutter_speed,
+)
 from app.xmp import read_xmp_decision, write_xmp_decision
 
 
@@ -372,6 +379,91 @@ class TestAnalyzerAndXmp(unittest.TestCase):
                 self.assertEqual(len(loaded), 2)
                 self.assertIsNone(loaded[0]["burst_id"])
                 self.assertEqual(loaded[0]["burst_size"], 1)
+            finally:
+                main_mod.CACHE_BASE = orig_cache
+
+    def test_histogram_clipping_and_extended_exif_helpers(self) -> None:
+        import numpy as np
+
+        gray = np.zeros((100, 100), dtype=np.uint8)
+        gray[:20, :] = 255  # 20% highlights, 80% shadows
+        hist, clip_h, clip_l = compute_histogram_and_clipping(gray)
+        self.assertEqual(len(hist), 32)
+        self.assertEqual(clip_h, 20.0)
+        self.assertEqual(clip_l, 80.0)
+
+        class Ratio:
+            def __init__(self, num: int, den: int) -> None:
+                self.num = num
+                self.den = den
+
+        class FakeTag:
+            def __init__(self, val) -> None:
+                self.values = [val]
+
+        self.assertEqual(_format_focal_length(FakeTag(Ratio(65, 1))), "65 mm")
+        self.assertEqual(_format_exposure_bias(FakeTag(Ratio(3, 10))), "+0.3 EV")
+        self.assertEqual(_format_exposure_bias(FakeTag(Ratio(-7, 10))), "-0.7 EV")
+        self.assertEqual(_format_exposure_bias(FakeTag(Ratio(0, 10))), "0 EV")
+
+    def test_burst_prefers_open_eyes_over_blink(self) -> None:
+        m_blink = PhotoMetrics(
+            path="blink.arw", filename="blink.arw", timestamp=100.0, width=1080, height=1616,
+            sharpness=250.0, subject_sharpness=250.0, face_count=1, person_count=1, animal_count=0,
+            face_sharpness=250.0, face_visibility=0.95, face_box=[0.3, 0.2, 0.2, 0.2],
+            person_box=[0.2, 0.1, 0.5, 0.8], animal_box=None, animal_label=None,
+            focus_source="face", focus_x=0.4, focus_y=0.3, is_night=False, misfocus=False,
+            blurry=False, dhash=77777, eyes_open=False,
+        )
+        m_open = PhotoMetrics(
+            path="open.arw", filename="open.arw", timestamp=100.3, width=1080, height=1616,
+            sharpness=240.0, subject_sharpness=240.0, face_count=1, person_count=1, animal_count=0,
+            face_sharpness=240.0, face_visibility=0.95, face_box=[0.3, 0.2, 0.2, 0.2],
+            person_box=[0.2, 0.1, 0.5, 0.8], animal_box=None, animal_label=None,
+            focus_source="face", focus_x=0.4, focus_y=0.3, is_night=False, misfocus=False,
+            blurry=False, dhash=77777, eyes_open=True,
+        )
+        grouped = group_and_suggest([m_blink, m_open])
+        by_name = {g["filename"]: g for g in grouped}
+        self.assertEqual(by_name["open.arw"]["suggestion"], "best")
+        self.assertEqual(by_name["blink.arw"]["suggestion"], "duplicate")
+
+    def test_undo_and_cache_clear_preserves_state(self) -> None:
+        import app.main as main_mod
+        from app.preview import get_preview_cache_dir
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            orig_cache = main_mod.CACHE_BASE
+            main_mod.CACHE_BASE = tmp / ".cache"
+            try:
+                folder = tmp / "2026-01 UndoTest"
+                folder.mkdir()
+                f1 = folder / "a.arw"
+                f1.write_bytes(b"raw")
+                items = [{"path": str(f1), "burst_id": None, "decision": "ok", "reviewed": False}]
+                main_mod._save_state_to_cache(folder, items)
+
+                cdir = get_preview_cache_dir(main_mod.CACHE_BASE, folder)
+                preview_jpg = cdir / "a_3_0_v2.jpg"
+                preview_jpg.write_bytes(b"fake-jpeg-bytes")
+
+                with main_mod._state_lock:
+                    main_mod._scan_state["folder"] = str(folder)
+                    main_mod._scan_state["items"] = [dict(i) for i in items]
+                    main_mod._undo_stack.clear()
+
+                main_mod.update_decision(main_mod.DecisionRequest(path=str(f1), decision="reject"))
+                self.assertEqual(main_mod._scan_state["items"][0]["decision"], "reject")
+
+                undo_res = main_mod.undo_last_action()
+                self.assertTrue(undo_res["ok"])
+                self.assertEqual(undo_res["items"][0]["decision"], "ok")
+
+                clr = main_mod.clear_preview_cache()
+                self.assertEqual(clr["deleted"], 1)
+                self.assertFalse(preview_jpg.exists())
+                self.assertTrue((cdir / "state.json").is_file())
             finally:
                 main_mod.CACHE_BASE = orig_cache
 

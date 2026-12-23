@@ -88,6 +88,27 @@ def _format_aperture(tag: Any) -> Optional[str]:
     return f"f/{round(fval, 1):g}"
 
 
+def _format_focal_length(tag: Any) -> Optional[str]:
+    if not tag or not getattr(tag, "values", None):
+        return None
+    val = _ratio_to_float(tag.values[0])
+    if val is None or val <= 0:
+        return None
+    return f"{round(val, 1):g} mm"
+
+
+def _format_exposure_bias(tag: Any) -> Optional[str]:
+    if not tag or not getattr(tag, "values", None):
+        return None
+    val = _ratio_to_float(tag.values[0])
+    if val is None:
+        return None
+    if abs(val) < 0.05:
+        return "0 EV"
+    sign = "+" if val > 0 else ""
+    return f"{sign}{val:.1f} EV"
+
+
 def _extract_iso(tags: dict[str, Any]) -> Optional[int]:
     tag = tags.get("EXIF ISOSpeedRatings") or tags.get("EXIF PhotographicSensitivity")
     if not tag:
@@ -115,13 +136,21 @@ def _read_exif_impl(
     af_point: Optional[tuple[float, float]] = None
     jpeg_loc: Optional[tuple[int, int]] = None
     orient_val = 1
-    exposure: dict[str, Any] = {"shutter_speed": None, "aperture": None, "iso": None}
+    exposure: dict[str, Any] = {
+        "shutter_speed": None,
+        "aperture": None,
+        "iso": None,
+        "focal_length": None,
+        "exposure_bias": None,
+        "capture_time": None,
+    }
     try:
         with path.open("rb") as fh:
             tags = exifread.process_file(fh, details=details)
         dt_tag = tags.get("EXIF DateTimeOriginal") or tags.get("Image DateTime")
         if dt_tag:
             dt = datetime.strptime(str(dt_tag).strip(), "%Y:%m:%d %H:%M:%S")
+            exposure["capture_time"] = dt.strftime("%H:%M:%S")
             subsec_tag = tags.get("EXIF SubSecTimeOriginal")
             subsec = 0.0
             if subsec_tag:
@@ -137,6 +166,10 @@ def _read_exif_impl(
         exposure["shutter_speed"] = _format_shutter_speed(tags.get("EXIF ExposureTime"))
         exposure["aperture"] = _format_aperture(tags.get("EXIF FNumber"))
         exposure["iso"] = _extract_iso(tags)
+        exposure["focal_length"] = _format_focal_length(
+            tags.get("EXIF FocalLength") or tags.get("EXIF FocalLengthIn35mmFilm")
+        )
+        exposure["exposure_bias"] = _format_exposure_bias(tags.get("EXIF ExposureBiasValue"))
 
         if details:
             focus_tag = tags.get("MakerNote Tag 0x2027")
@@ -157,6 +190,11 @@ def _read_exif_impl(
         pass
     if timestamp is None:
         timestamp = path.stat().st_mtime
+    if exposure["capture_time"] is None:
+        try:
+            exposure["capture_time"] = datetime.fromtimestamp(timestamp).strftime("%H:%M:%S")
+        except Exception:
+            pass
     return timestamp, af_point, jpeg_loc, orient_val, exposure
 
 

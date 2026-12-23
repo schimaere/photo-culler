@@ -8,6 +8,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+APP_VERSION = "1.0.3"
+GITHUB_REPO = "schimaere/photo-culler"
+
 
 def is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False))

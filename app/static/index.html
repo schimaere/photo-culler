@@ -371,6 +371,68 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    .hist-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .hist-svg {
+      width: 100%;
+      height: 40px;
+      display: block;
+    }
+    .hist-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .sidebar-wrap {
+      display: flex;
+      flex-direction: column;
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      min-height: 0;
+    }
+    .sidebar-tools {
+      padding: 8px 8px 4px;
+      display: flex;
+      gap: 6px;
+      border-bottom: 1px solid var(--border);
+    }
+    .sidebar-tools input {
+      min-width: 0;
+      flex: 1;
+      padding: 4px 8px;
+      font-size: 12px;
+    }
+    .sidebar-tools select {
+      max-width: 120px;
+      padding: 4px 6px;
+      font-size: 12px;
+    }
+    .sidebar {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px;
+      border-right: none;
+    }
+    .update-banner {
+      display: none;
+      background: #1b2a44;
+      border-bottom: 1px solid var(--accent);
+      padding: 6px 16px;
+      font-size: 12px;
+      align-items: center;
+      gap: 10px;
+    }
+    .update-banner.visible { display: flex; }
+    .update-banner a { color: #9ec0ff; font-weight: 600; }
     .action-row { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
     .btn-best.active { background: #1e6b43; border-color: var(--green); }
     .btn-dup.active { background: #6b5916; border-color: var(--yellow); }
@@ -568,8 +630,16 @@
     <button class="primary" id="scanBtn" data-i18n="scanBtn">Scannen</button>
     <button id="rescanBtn" title="Cache ignorieren und neu analysieren" data-i18n="rescanBtn">Neu scannen</button>
     <button class="success" id="openImportBtn" title="Fotos &amp; Videos von SD-Karte oder Ordner importieren">+ Import</button>
+    <button id="clearCacheBtn" title="Extrahierte JPEG-Vorschauen löschen (Bewertungen bleiben erhalten)">Cache</button>
     <button id="langToggleBtn" title="Sprache wechseln / Switch language" style="font-weight:700;padding:6px 9px;">DE</button>
   </header>
+
+  <div class="update-banner" id="updateBanner">
+    <span id="updateBannerText"></span>
+    <a id="updateBannerLink" href="#" target="_blank" rel="noopener">Download →</a>
+    <span class="spacer"></span>
+    <button id="closeUpdateBannerBtn" style="padding:2px 8px;font-size:11px;">✕</button>
+  </div>
 
   <div class="progress-wrap" id="progressWrap">
     <span id="progressText">Analysiere…</span>
@@ -587,7 +657,13 @@
       <span data-i18n="onlyOpen">Nur offene</span>
     </label>
     <span class="badge" id="burstProgressBadge" style="display:none;"></span>
+    <span id="pinBadgeWrap" style="display:none;align-items:center;gap:6px;">
+      <span class="badge yellow" id="pinLabel"></span>
+      <button id="toggleAbBtn" style="padding:3px 8px;font-size:12px;">A/B (V)</button>
+      <button id="clearPinBtn" style="padding:3px 7px;font-size:12px;" title="Pin entfernen">✕</button>
+    </span>
     <div class="spacer"></div>
+    <button id="undoBtn" title="Letzte Aktion rückgängig (Ctrl+Z)" disabled>↶ Undo</button>
     <button id="toggleFocusBtn" title="Messpunkt / Gesicht im Bild anzeigen">Fokus-Punkt: An</button>
     <button id="resetFocusBtn" title="Auf automatisch erkannten Fokus zurücksetzen (R)" disabled data-i18n="autoFocusBtn">Auto-Fokus (R)</button>
     <button id="toggleRawZoomBtn" title="Beim Zoomen echte 24-MP-RAW-Daten statt Kamera-Preview laden (Q)">RAW-Zoom (24 MP): Aus</button>
@@ -598,7 +674,19 @@
   </div>
 
   <main>
-    <div class="sidebar" id="sidebar"></div>
+    <div class="sidebar-wrap">
+      <div class="sidebar-tools">
+        <input id="searchInput" type="text" placeholder="Suche Dateiname…" />
+        <select id="subjectFilter" title="Nach Motiv filtern">
+          <option value="all" data-i18n="subjAll">Alle Motive</option>
+          <option value="face" data-i18n="subjFace">Gesichter</option>
+          <option value="person" data-i18n="subjPerson">Personen</option>
+          <option value="animal" data-i18n="subjAnimal">Tiere</option>
+          <option value="blink" data-i18n="subjBlink">Blinzeln?</option>
+        </select>
+      </div>
+      <div class="sidebar" id="sidebar"></div>
+    </div>
     <div class="stage" id="stage">
       <div class="empty-state">
         <h3 data-i18n="readyTitle">Bereit zum Aussortieren</h3>
@@ -620,6 +708,8 @@
     <span><kbd>Q</kbd> RAW-Zoom</span>
     <span><kbd>R</kbd> <span data-i18n="kbdReset">Auto-Fokus</span></span>
     <span><kbd>E</kbd> <span data-i18n="kbdDone">Erledigt ✓</span></span>
+    <span><kbd>P</kbd> Pin A</span>
+    <span><kbd>Ctrl+Z</kbd> Undo</span>
     <span class="spacer"></span>
     <span class="stats" id="captureOneHint">In Capture One 20: Ctrl+A → Image → Load Metadata</span>
   </div>
@@ -698,6 +788,11 @@
       showFocusMarker: true,
       onlyOpen: false,
       burstCompareMode: false,
+      abCompareMode: false,
+      pinnedPath: null,
+      searchQuery: "",
+      subjectFilter: "all",
+      undoCount: 0,
       folderDone: false,
       xmpExported: false,
       customFocus: null,
@@ -792,6 +887,22 @@
         srcAf: "Kamera-AF",
         srcMap: "Schärfezentrum",
         toastMerged: "Mit vorheriger Gruppe verbunden → Serie {bid}.",
+        subjAll: "Alle Motive",
+        subjFace: "Gesichter",
+        subjPerson: "Personen",
+        subjAnimal: "Tiere",
+        subjBlink: "Blinzeln?",
+        searchPlaceholder: "Suche Dateiname…",
+        blinkBadge: "👁 Blinzeln?",
+        pinA: "📌 Pin A (P)",
+        abTitle: "A/B-Vergleich",
+        histTitle: "Histogramm",
+        histHigh: "☀ Lichter",
+        histLow: "☾ Schatten",
+        toastUndo: "Letzte Aktion rückgängig gemacht.",
+        toastPinned: "Als Bild A angepinnt ({name}) — wähle ein zweites Bild & drücke V.",
+        toastCacheCleared: "Preview-Cache geleert ({mb} MB frei, Bewertungen behalten).",
+        updateAvail: "Neue Version v{ver} verfügbar (aktuell v{cur})",
       },
       en: {
         browseBtn: "Folder…",
@@ -875,6 +986,22 @@
         srcAf: "Camera AF",
         srcMap: "Sharpness center",
         toastMerged: "Merged with previous group → Burst {bid}.",
+        subjAll: "All subjects",
+        subjFace: "Faces",
+        subjPerson: "People",
+        subjAnimal: "Animals",
+        subjBlink: "Blink?",
+        searchPlaceholder: "Search filename…",
+        blinkBadge: "👁 Blink?",
+        pinA: "📌 Pin A (P)",
+        abTitle: "A/B Compare",
+        histTitle: "Histogram",
+        histHigh: "☀ Highlights",
+        histLow: "☾ Shadows",
+        toastUndo: "Undid last action.",
+        toastPinned: "Pinned as Photo A ({name}) — pick another photo & press V.",
+        toastCacheCleared: "Preview cache cleared ({mb} MB freed, ratings kept).",
+        updateAvail: "New version v{ver} available (current v{cur})",
       },
     };
 
@@ -890,6 +1017,7 @@
     function applyLanguageUi() {
       $("langToggleBtn").textContent = state.lang.toUpperCase();
       $("folderInput").placeholder = t("folderPlaceholder");
+      $("searchInput").placeholder = t("searchPlaceholder");
       document.querySelectorAll("[data-i18n]").forEach((el) => {
         const key = el.dataset.i18n;
         if (key === "readyText") el.innerHTML = t(key);
@@ -1003,6 +1131,12 @@
       else if (state.filter === "best") items = items.filter((i) => i.decision === "best");
       else if (state.filter === "reject") items = items.filter((i) => i.decision === "reject");
       if (state.onlyOpen) items = items.filter((i) => !i.reviewed);
+      if (state.subjectFilter === "face") items = items.filter((i) => (i.face_count || 0) > 0);
+      else if (state.subjectFilter === "person") items = items.filter((i) => (i.person_count || 0) > 0);
+      else if (state.subjectFilter === "animal") items = items.filter((i) => (i.animal_count || 0) > 0);
+      else if (state.subjectFilter === "blink") items = items.filter((i) => i.eyes_open === false);
+      const q = (state.searchQuery || "").trim().toLowerCase();
+      if (q) items = items.filter((i) => (i.filename || "").toLowerCase().includes(q));
       return items;
     }
 
@@ -1036,6 +1170,18 @@
       fdBtn.disabled = !state.folder;
       fdBtn.className = state.folderDone ? "success" : "";
       fdBtn.textContent = state.folderDone ? t("folderDone") : t("folderMarkDone");
+      $("undoBtn").disabled = state.undoCount <= 0;
+
+      const pinWrap = $("pinBadgeWrap");
+      const pinnedItem = state.pinnedPath ? state.items.find((i) => i.path === state.pinnedPath) : null;
+      if (pinnedItem) {
+        pinWrap.style.display = "inline-flex";
+        $("pinLabel").textContent = `A: ${pinnedItem.filename}`;
+        $("toggleAbBtn").className = state.abCompareMode ? "primary" : "";
+      } else {
+        pinWrap.style.display = "none";
+        state.abCompareMode = false;
+      }
     }
 
     function thumbUrl(path, size = 400) {
@@ -1149,12 +1295,17 @@
     async function setDecision(item, decision) {
       item.decision = decision;
       item.reviewed = true;
+      state.undoCount++;
       renderAll();
-      await fetch("/api/decision", {
+      const res = await fetch("/api/decision", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path: item.path, decision }),
       });
+      if (res.ok) {
+        const d = await res.json().catch(() => ({}));
+        if (typeof d.undo_count === "number") { state.undoCount = d.undo_count; $("undoBtn").disabled = state.undoCount <= 0; }
+      }
     }
 
     async function pickBurstBest(burstId, bestPath, rejectOthers) {
@@ -1164,12 +1315,36 @@
           it.decision = it.path === bestPath ? "best" : (rejectOthers ? "reject" : "duplicate");
         }
       }
+      state.undoCount++;
       renderAll();
-      await fetch("/api/burst-best", {
+      const res = await fetch("/api/burst-best", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ burst_id: burstId, best_path: bestPath, reject_others: rejectOthers }),
       });
+      if (res.ok) {
+        const d = await res.json().catch(() => ({}));
+        if (typeof d.undo_count === "number") { state.undoCount = d.undo_count; $("undoBtn").disabled = state.undoCount <= 0; }
+      }
+    }
+
+    async function performUndo() {
+      if (state.undoCount <= 0) return;
+      const res = await fetch("/api/undo", { method: "POST" });
+      if (!res.ok) return;
+      const data = await res.json();
+      state.items = data.items || state.items;
+      state.undoCount = data.undo_count || 0;
+      renderAll();
+      loadFolders();
+      showToast(t("toastUndo"));
+    }
+
+    function pinPhotoA(item) {
+      if (!item) return;
+      state.pinnedPath = item.path;
+      updateCounts();
+      showToast(t("toastPinned", { name: item.filename }));
     }
 
     function isBurstCompareActive(item) {
@@ -1343,6 +1518,7 @@
       const data = await res.json();
       const targetPath = item.path;
       state.items = data.items || state.items;
+      if (typeof data.undo_count === "number") state.undoCount = data.undo_count;
       state.customFocus = null;
       const list = filteredItems();
       const nextIdx = list.findIndex((i) => i.path === targetPath);
@@ -1365,11 +1541,54 @@
         <div class="exif-cell"><span class="exif-label">Shutter</span><span class="exif-val">${item.shutter_speed || "—"}</span></div>
         <div class="exif-cell"><span class="exif-label">Aperture</span><span class="exif-val">${item.aperture || "—"}</span></div>
         <div class="exif-cell"><span class="exif-label">ISO</span><span class="exif-val">${item.iso != null ? item.iso : "—"}</span></div>
+        <div class="exif-cell"><span class="exif-label">Focal</span><span class="exif-val">${item.focal_length || "—"}</span></div>
+        <div class="exif-cell"><span class="exif-label">EV</span><span class="exif-val">${item.exposure_bias || "—"}</span></div>
+        <div class="exif-cell"><span class="exif-label">Time</span><span class="exif-val">${item.capture_time || "—"}</span></div>
       `;
     }
 
+    function renderHistogramHtml(item) {
+      const bins = Array.isArray(item.hist) && item.hist.length ? item.hist : null;
+      const w = 320;
+      const h = 40;
+      const bars = bins
+        ? bins.map((v, idx) => {
+            const bw = w / bins.length;
+            const bh = Math.max(1, (v / 100) * h);
+            const fill = idx >= bins.length - 2 && (item.clip_high_pct || 0) >= 2
+              ? "#e74c3c"
+              : (idx <= 1 && (item.clip_low_pct || 0) >= 5 ? "#4c8dff" : "#9aa3b2");
+            return `<rect x="${(idx * bw).toFixed(1)}" y="${(h - bh).toFixed(1)}" width="${(bw - 1).toFixed(1)}" height="${bh.toFixed(1)}" fill="${fill}" opacity="0.85" />`;
+          }).join("")
+        : "";
+      const clipH = (item.clip_high_pct || 0) >= 2 ? `<span style="color:var(--red);font-weight:600;">${t("histHigh")} ${item.clip_high_pct}%</span>` : "";
+      const clipL = (item.clip_low_pct || 0) >= 5 ? `<span style="color:var(--accent);font-weight:600;">${t("histLow")} ${item.clip_low_pct}%</span>` : "";
+      return `
+        <svg class="hist-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${bars}</svg>
+        <div class="hist-meta">
+          <span>${t("histTitle")}</span>
+          <span style="display:flex;gap:8px;">${clipL}${clipH}</span>
+        </div>
+      `;
+    }
+
+    const _preloadedUrls = new Set();
+    function preloadAround(list, idx) {
+      for (const offset of [1, 2, -1]) {
+        const it = list[idx + offset];
+        if (!it) continue;
+        for (const u of [thumbUrl(it.path, 1400), cropUrl(it, 420)]) {
+          if (_preloadedUrls.has(u)) continue;
+          if (_preloadedUrls.size > 120) _preloadedUrls.clear();
+          _preloadedUrls.add(u);
+          const im = new Image();
+          im.src = u;
+        }
+      }
+    }
+
     async function ensureExifLoaded(item) {
-      if (!item || item._exifFetched || item.shutter_speed !== undefined) return;
+      if (!item || item._exifFetched || (item.shutter_speed !== undefined && item.hist !== undefined)) return;
       item._exifFetched = true;
       try {
         const res = await fetch(`/api/exif?path=${encodeURIComponent(item.path)}`);
@@ -1378,9 +1597,19 @@
         item.shutter_speed = data.shutter_speed ?? null;
         item.aperture = data.aperture ?? null;
         item.iso = data.iso ?? null;
+        item.focal_length = data.focal_length ?? null;
+        item.exposure_bias = data.exposure_bias ?? null;
+        item.capture_time = data.capture_time ?? null;
+        if (data.hist) item.hist = data.hist;
+        if (data.clip_high_pct != null) item.clip_high_pct = data.clip_high_pct;
+        if (data.clip_low_pct != null) item.clip_low_pct = data.clip_low_pct;
         const box = $("exifBox");
         if (box && box.dataset.path === item.path) {
           box.innerHTML = renderExifGridHtml(item);
+        }
+        const hBox = $("histBox");
+        if (hBox && hBox.dataset.path === item.path) {
+          hBox.innerHTML = renderHistogramHtml(item);
         }
         document.querySelectorAll("[data-exif-path]").forEach((el) => {
           if (el.dataset.exifPath === item.path) {
@@ -1412,6 +1641,7 @@
       const data = await res.json();
       const targetPath = item.path;
       state.items = data.items || state.items;
+      if (typeof data.undo_count === "number") state.undoCount = data.undo_count;
       state.customFocus = null;
       const list = filteredItems();
       const nextIdx = list.findIndex((i) => i.path === targetPath);
@@ -1441,6 +1671,67 @@
       const cur = list[state.selectedIndex];
       resetCustomFocusIfChanged(cur);
       $("resetFocusBtn").disabled = !state.customFocus;
+      preloadAround(list, state.selectedIndex);
+
+      // Free A/B Comparison between pinned Photo A and current Photo B
+      const pinnedItem = state.abCompareMode && state.pinnedPath
+        ? state.items.find((i) => i.path === state.pinnedPath)
+        : null;
+      if (pinnedItem) {
+        const pair = [
+          { tag: "A (Pin)", item: pinnedItem },
+          { tag: "B", item: cur },
+        ];
+        stage.innerHTML = `
+          <div class="viewer-header">
+            <button id="exitAbBtn">${t("backSingle")}</button>
+            <b>${t("abTitle")}</b>
+            <span class="stats">${state.cropMode ? t("zoomHint") : t("clickHint")}</span>
+          </div>
+          <div class="burst-grid cols-2" id="abGrid"></div>
+        `;
+        $("exitAbBtn").onclick = () => { state.abCompareMode = false; updateCounts(); renderStage(); };
+        const grid = $("abGrid");
+        const zoomImgs = [];
+        for (const entry of pair) {
+          const m = entry.item;
+          const card = document.createElement("div");
+          card.className = `burst-card decision-${m.decision}`;
+          const imgSrc = state.cropMode ? cropUrl(m, 500) : thumbUrl(m.path, 1400);
+          const exifCompact = formatExifCompact(m);
+          card.innerHTML = `
+            <div class="burst-img-wrap">
+              <div class="img-wrap" style="height:auto;">
+                <img src="${imgSrc}" />
+                ${renderFocusMarker(m)}
+              </div>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
+              <b><span class="badge yellow" style="margin-right:6px;">${entry.tag}</span>${m.filename}</b>
+              <span class="badge">${t("sharpness")} ${m.subject_sharpness} · ${focusSourceLabel(m)}</span>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              ${m.eyes_open === false ? `<span class="badge orange">${t("blinkBadge")}</span>` : ''}
+              <span class="badge">${decisionLabel(m.decision)}</span>
+              <span class="badge" data-exif-path="${m.path}" style="${exifCompact ? '' : 'display:none;'}">${exifCompact}</span>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn-best ${m.decision === 'best' ? 'active' : ''}" style="flex:1" data-ab-dec="best">${t("btnBest")}</button>
+              <button class="btn-dup ${m.decision === 'duplicate' ? 'active' : ''}" style="flex:1" data-ab-dec="duplicate">${t("btnDup")}</button>
+              <button class="btn-rej ${m.decision === 'reject' ? 'active' : ''}" style="flex:1" data-ab-dec="reject">${t("btnRej")}</button>
+            </div>
+          `;
+          const imgEl = card.querySelector(".burst-img-wrap img");
+          zoomImgs.push(imgEl);
+          wireImageInteraction(imgEl, () => zoomImgs, m, true);
+          card.querySelectorAll("[data-ab-dec]").forEach((btn) => {
+            btn.onclick = () => setDecision(m, btn.dataset.abDec);
+          });
+          grid.appendChild(card);
+          ensureExifLoaded(m);
+        }
+        return;
+      }
 
       // Side-by-side burst comparison (in Bursts tab or toggled in-place from Alle)
       if (isBurstCompareActive(cur)) {
@@ -1487,6 +1778,7 @@
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
               ${m.misfocus ? `<span class="badge orange">${t("misfocus")}</span>` : ''}
               ${m.blurry ? `<span class="badge red">${t("blurry")}</span>` : ''}
+              ${m.eyes_open === false ? `<span class="badge orange">${t("blinkBadge")}</span>` : ''}
               <span class="badge">${decisionLabel(m.decision)}</span>
               <span class="badge" data-exif-path="${m.path}" style="${exifCompact ? '' : 'display:none;'}">${exifCompact}</span>
               ${bIdx > 0 ? `<button data-act="split" style="margin-left:auto;padding:2px 8px;font-size:11px;">${t("splitHere")}</button>` : ''}
@@ -1528,6 +1820,7 @@
           ${cur.burst_id ? `<span class="badge yellow">${t("series")} ${cur.burst_id} (${cur.burst_size}×)</span>` : ''}
           ${cur.misfocus ? `<span class="badge orange">${t("misfocus")}</span>` : ''}
           ${cur.blurry ? `<span class="badge red">${t("blurry")}</span>` : ''}
+          ${cur.eyes_open === false ? `<span class="badge orange">${t("blinkBadge")}</span>` : ''}
         </div>
         <div class="single-grid">
           <div class="img-box">
@@ -1545,12 +1838,16 @@
             <div class="exif-grid" id="exifBox" data-path="${cur.path}">
               ${renderExifGridHtml(cur)}
             </div>
+            <div class="hist-box" id="histBox" data-path="${cur.path}">
+              ${renderHistogramHtml(cur)}
+            </div>
             <div class="action-row">
               <button class="btn-best ${cur.decision === 'best' ? 'active' : ''}" data-dec="best">${t("btnBest")}</button>
               <button class="btn-dup ${cur.decision === 'duplicate' ? 'active' : ''}" data-dec="duplicate">${t("btnDup")}</button>
               <button class="btn-rej ${cur.decision === 'reject' ? 'active' : ''}" data-dec="reject">${t("btnRej")}</button>
               <button class="btn-ok ${cur.decision === 'ok' ? 'active' : ''}" data-dec="ok">${t("btnOk")}</button>
             </div>
+            <button id="pinABtn">${t("pinA")}</button>
             ${cur.burst_id ? `
               <div class="burst-box">
                 <div class="burst-box-title">
@@ -1595,6 +1892,8 @@
       if (sb) sb.onclick = () => splitBurstAt(cur);
       const mb = $("mergeBurstBtn");
       if (mb) mb.onclick = () => mergeBurstWithPrevious(cur);
+      const pinBtn = $("pinABtn");
+      if (pinBtn) pinBtn.onclick = () => pinPhotoA(cur);
     }
 
     function renderAll() {
@@ -1676,9 +1975,11 @@
       state.items = data.items || [];
       state.folderDone = !!data.folder_done;
       state.xmpExported = !!data.xmp_exported;
+      state.undoCount = data.undo_count || 0;
       state.selectedIndex = 0;
       renderAll();
       loadFolders();
+      refreshCacheInfo();
     }
 
     $("scanBtn").onclick = () => startScan(false);
@@ -1769,6 +2070,11 @@
         return;
       }
       if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        performUndo();
+        return;
+      }
       const list = filteredItems();
       if (!list.length) return;
       const cur = list[state.selectedIndex];
@@ -1831,6 +2137,12 @@
         toggleReviewed(cur, true);
       } else if (e.key.toLowerCase() === "q") {
         toggleRawZoom();
+      } else if (e.key.toLowerCase() === "p") {
+        pinPhotoA(cur);
+      } else if (e.key.toLowerCase() === "v" && state.pinnedPath) {
+        state.abCompareMode = !state.abCompareMode;
+        updateCounts();
+        renderStage();
       }
     });
 
@@ -1854,6 +2166,7 @@
           state.items = data.items;
           state.folderDone = !!data.folder_done;
           state.xmpExported = !!data.xmp_exported;
+          state.undoCount = data.undo_count || 0;
           state.selectedIndex = 0;
           renderAll();
         } else if (data.status === "error" && data.error) {
@@ -2110,6 +2423,64 @@
       localStorage.setItem("photo_culler_c1_mode", state.captureOneMode ? "1" : "0");
       applyCaptureOneModeUi();
     };
+    async function refreshCacheInfo() {
+      try {
+        const res = await fetch("/api/cache/info");
+        if (!res.ok) return;
+        const data = await res.json();
+        $("clearCacheBtn").textContent = data.size_mb > 0 ? `Cache (${data.size_mb} MB)` : "Cache";
+      } catch (_) {}
+    }
+
+    async function checkForUpdate() {
+      try {
+        const res = await fetch("/api/check-update");
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.update_available) {
+          $("updateBannerText").textContent = t("updateAvail", { ver: data.latest, cur: data.current });
+          $("updateBannerLink").href = data.url;
+          $("updateBanner").classList.add("visible");
+        }
+      } catch (_) {}
+    }
+
+    $("searchInput").oninput = (e) => {
+      state.searchQuery = e.target.value;
+      state.selectedIndex = 0;
+      renderAll();
+    };
+    $("subjectFilter").onchange = (e) => {
+      state.subjectFilter = e.target.value;
+      state.selectedIndex = 0;
+      renderAll();
+    };
+    $("undoBtn").onclick = performUndo;
+    $("toggleAbBtn").onclick = () => {
+      if (!state.pinnedPath) return;
+      state.abCompareMode = !state.abCompareMode;
+      updateCounts();
+      renderStage();
+    };
+    $("clearPinBtn").onclick = () => {
+      state.pinnedPath = null;
+      state.abCompareMode = false;
+      updateCounts();
+      renderStage();
+    };
+    $("clearCacheBtn").onclick = async () => {
+      const info = await fetch("/api/cache/info").then((r) => r.json()).catch(() => ({ size_mb: 0, preview_files: 0 }));
+      if (!info.preview_files) { showToast("Preview-Cache ist bereits leer."); return; }
+      if (!confirm(`${info.preview_files} gecachte JPEG-Vorschauen (${info.size_mb} MB) löschen? Alle Bewertungen & Serien bleiben erhalten.`)) return;
+      const res = await fetch("/api/cache/clear-previews", { method: "POST" });
+      if (res.ok) {
+        const d = await res.json();
+        showToast(t("toastCacheCleared", { mb: d.freed_mb }));
+        refreshCacheInfo();
+      }
+    };
+    $("closeUpdateBannerBtn").onclick = () => $("updateBanner").classList.remove("visible");
+
     $("startImportBtn").onclick = startImportCopy;
     $("langToggleBtn").onclick = () => {
       state.lang = state.lang === "de" ? "en" : "de";
@@ -2123,6 +2494,8 @@
       applyLanguageUi();
       await loadFolders();
       await restoreActiveScan();
+      refreshCacheInfo();
+      checkForUpdate();
     })();
   </script>
 </body>

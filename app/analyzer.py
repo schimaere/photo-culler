@@ -43,6 +43,13 @@ class PhotoMetrics:
     shutter_speed: Optional[str] = None
     aperture: Optional[str] = None
     iso: Optional[int] = None
+    focal_length: Optional[str] = None
+    exposure_bias: Optional[str] = None
+    capture_time: Optional[str] = None
+    eyes_open: Optional[bool] = None
+    hist: Optional[list[int]] = None
+    clip_high_pct: float = 0.0
+    clip_low_pct: float = 0.0
 
 
 def _compute_dhash(gray: np.ndarray) -> int:
@@ -56,6 +63,18 @@ def _compute_dhash(gray: np.ndarray) -> int:
 
 def hamming_distance(a: int, b: int) -> int:
     return (a ^ b).bit_count()
+
+
+def compute_histogram_and_clipping(gray: np.ndarray) -> tuple[list[int], float, float]:
+    """Compute a 32-bin normalized luminance histogram (0..100) and highlight/shadow clipping %."""
+    if gray.size == 0:
+        return ([0] * 32, 0.0, 0.0)
+    counts, _ = np.histogram(gray, bins=32, range=(0, 256))
+    peak = int(np.max(counts))
+    hist = [int(round((int(c) / peak) * 100)) for c in counts] if peak > 0 else [0] * 32
+    clip_high = round(float(np.mean(gray >= 250)) * 100.0, 1)
+    clip_low = round(float(np.mean(gray <= 5)) * 100.0, 1)
+    return hist, clip_high, clip_low
 
 
 def _tenengrad_and_laplacian(gray_region: np.ndarray) -> float:
@@ -177,6 +196,7 @@ def analyze_image(
     # Gentle Gaussian smoothing on sharpness copy suppresses high-ISO sensor noise
     meas_gray = cv2.GaussianBlur(gray, (3, 3), 0.7)
     is_night = float(np.percentile(gray, 75)) < 48.0
+    hist, clip_high_pct, clip_low_pct = compute_histogram_and_clipping(gray)
 
     dhash = _compute_dhash(gray)
     top_mean, peak_score, peak_x, peak_y = _tile_sharpness_map(
@@ -193,6 +213,7 @@ def analyze_image(
     person_box: Optional[list[float]] = None
     animal_box: Optional[list[float]] = None
     animal_label: Optional[str] = None
+    eyes_open: Optional[bool] = None
     focus_source = "sharpness_map"
     misfocus = False
     focus_x, focus_y = peak_x, peak_y
@@ -206,6 +227,7 @@ def analyze_image(
         best_face = max(faces, key=lambda f: f.box[2] * f.box[3] * f.confidence)
         face_box = best_face.box
         face_visibility = best_face.face_visibility
+        eyes_open = best_face.eyes_open
         face_sharpness = round(_box_sharpness(meas_gray, best_face.box), 1)
         focus_x = round(best_face.box[0] + best_face.box[2] / 2.0, 4)
         focus_y = round(best_face.box[1] + best_face.box[3] / 2.0, 4)
@@ -293,6 +315,13 @@ def analyze_image(
         shutter_speed=exposure.get("shutter_speed"),
         aperture=exposure.get("aperture"),
         iso=exposure.get("iso"),
+        focal_length=exposure.get("focal_length"),
+        exposure_bias=exposure.get("exposure_bias"),
+        capture_time=exposure.get("capture_time"),
+        eyes_open=eyes_open,
+        hist=hist,
+        clip_high_pct=clip_high_pct,
+        clip_low_pct=clip_low_pct,
     )
 
 
@@ -322,15 +351,16 @@ def _apply_group_ranking(
         ]
         sharp_peak = max((d.get("subject_sharpness", 0.0) for d in sharp_candidates), default=0.0)
 
-        def _burst_rank(d: dict[str, Any]) -> tuple[int, int, float, float]:
+        def _burst_rank(d: dict[str, Any]) -> tuple[int, int, int, float, float]:
             base_blur = _is_base_blurry(d, blur_threshold)
             is_clean = 0 if (base_blur or d.get("misfocus")) else 1
             subj_sharp = float(d.get("subject_sharpness", 0.0))
             is_near_peak = 1 if (sharp_peak > 0 and subj_sharp >= sharp_peak * 0.72) else 0
+            eyes_ok = 0 if (d.get("eyes_open") is False and is_clean and is_near_peak) else 1
             vis_val = float(d.get("face_visibility", 0.0))
             has_face_hint = 1 if (vis_val >= 0.35 and is_clean and is_near_peak) else 0
             vis = vis_val if (is_clean and is_near_peak) else 0.0
-            return (is_clean, has_face_hint, round(vis, 2), subj_sharp)
+            return (is_clean, eyes_ok, has_face_hint, round(vis, 2), subj_sharp)
 
         winner = max(group_dicts, key=_burst_rank)
         best_path = winner["path"]
@@ -434,6 +464,13 @@ def group_and_suggest(
                 "shutter_speed": m.shutter_speed,
                 "aperture": m.aperture,
                 "iso": m.iso,
+                "focal_length": m.focal_length,
+                "exposure_bias": m.exposure_bias,
+                "capture_time": m.capture_time,
+                "eyes_open": m.eyes_open,
+                "hist": m.hist,
+                "clip_high_pct": m.clip_high_pct,
+                "clip_low_pct": m.clip_low_pct,
                 "reviewed": False,
             }
             for m in grp

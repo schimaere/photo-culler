@@ -76,6 +76,8 @@ If Windows 11 Smart App Control blocks unsigned executables, running via officia
 | `Click / Drag` | Set custom focus point / pan while zoomed |
 | `R` | Reset to auto-detected focus point |
 | `E` | Mark photo / burst as done (`✓`) |
+| `P` / `V` | Pin Photo A / toggle free A/B side-by-side comparison |
+| `Ctrl+Z` | Undo last rating, split, or merge action |
 
 ---
 

@@ -6,15 +6,18 @@ import io
 import json
 import multiprocessing
 import os
+import re
 import shutil
 import sys
 import threading
+import urllib.request
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Optional
 
 import cv2
+import numpy as np
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, Response
@@ -23,6 +26,7 @@ from pydantic import BaseModel
 
 from app.analyzer import (
     analyze_image,
+    compute_histogram_and_clipping,
     group_and_suggest,
     merge_burst_with_previous,
     split_burst_items,
@@ -35,7 +39,9 @@ from app.importer import (
 )
 from app.paths import (
     APP_STATIC_DIR,
+    APP_VERSION,
     CACHE_BASE as DEFAULT_CACHE_BASE,
+    GITHUB_REPO,
     get_pictures_root,
     get_videos_root,
     save_config,
@@ -65,6 +71,19 @@ _scan_state: dict[str, Any] = {
     "error": "",
     "items": [],
 }
+_undo_stack: list[list[dict[str, Any]]] = []
+_UNDO_MAX = 25
+_update_check_cache: Optional[dict[str, Any]] = None
+
+
+def _push_undo_snapshot_locked() -> None:
+    """Save a deep copy of current items onto the undo stack (caller holds _state_lock)."""
+    if not _scan_state["items"]:
+        return
+    snap = [dict(it) for it in _scan_state["items"]]
+    _undo_stack.append(snap)
+    while len(_undo_stack) > _UNDO_MAX:
+        _undo_stack.pop(0)
 
 _import_lock = threading.Lock()
 _import_state: dict[str, Any] = {
@@ -396,6 +415,7 @@ def start_scan(req: ScanRequest) -> dict[str, Any]:
                 _scan_state["done"] = len(cached)
                 _scan_state["error"] = ""
                 _scan_state["items"] = cached
+                _undo_stack.clear()
             return {"started": False, "cached": True, "count": len(cached)}
         if req.only_cached:
             return {"started": False, "cached": False, "count": 0}
@@ -410,6 +430,7 @@ def start_scan(req: ScanRequest) -> dict[str, Any]:
         _scan_state["current_file"] = ""
         _scan_state["error"] = ""
         _scan_state["items"] = []
+        _undo_stack.clear()
 
     threading.Thread(target=_run_scan_worker, args=(req,), daemon=True).start()
     return {"started": True, "cached": False}
@@ -429,6 +450,7 @@ def get_scan_status() -> dict[str, Any]:
             "error": _scan_state["error"],
             "folder_done": meta["folder_done"],
             "xmp_exported": meta["xmp_exported"],
+            "undo_count": len(_undo_stack),
             "items": _scan_state["items"] if _scan_state["status"] == "done" else [],
         }
 
@@ -440,6 +462,7 @@ def update_decision(req: DecisionRequest) -> dict[str, Any]:
 
     with _state_lock:
         folder = Path(_scan_state["folder"]) if _scan_state["folder"] else None
+        _push_undo_snapshot_locked()
         updated = False
         for item in _scan_state["items"]:
             if item["path"] == req.path:
@@ -448,18 +471,21 @@ def update_decision(req: DecisionRequest) -> dict[str, Any]:
                 updated = True
                 break
         if not updated:
+            if _undo_stack:
+                _undo_stack.pop()
             raise HTTPException(status_code=404, detail="Bild nicht im aktuellen Scan")
         items_copy = list(_scan_state["items"])
 
     if folder:
         _save_state_to_cache(folder, items_copy)
-    return {"ok": True}
+    return {"ok": True, "undo_count": len(_undo_stack)}
 
 
 @app.post("/api/burst-best")
 def set_burst_best(req: BurstBestRequest) -> dict[str, Any]:
     with _state_lock:
         folder = Path(_scan_state["folder"]) if _scan_state["folder"] else None
+        _push_undo_snapshot_locked()
         found = False
         for item in _scan_state["items"]:
             if item.get("burst_id") == req.burst_id:
@@ -472,12 +498,14 @@ def set_burst_best(req: BurstBestRequest) -> dict[str, Any]:
                 else:
                     item["decision"] = "duplicate"
         if not found:
+            if _undo_stack:
+                _undo_stack.pop()
             raise HTTPException(status_code=404, detail="Serie nicht gefunden")
         items_copy = list(_scan_state["items"])
 
     if folder:
         _save_state_to_cache(folder, items_copy)
-    return {"ok": True}
+    return {"ok": True, "undo_count": len(_undo_stack)}
 
 
 @app.post("/api/split-burst")
@@ -494,11 +522,12 @@ def split_burst(req: SplitBurstRequest) -> dict[str, Any]:
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _push_undo_snapshot_locked()
         _scan_state["items"] = items_copy
 
     if folder:
         _save_state_to_cache(folder, items_copy)
-    return {"ok": True, "items": items_copy}
+    return {"ok": True, "items": items_copy, "undo_count": len(_undo_stack)}
 
 
 @app.post("/api/merge-burst")
@@ -514,17 +543,19 @@ def merge_burst(req: MergeBurstRequest) -> dict[str, Any]:
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _push_undo_snapshot_locked()
         _scan_state["items"] = items_copy
 
     if folder:
         _save_state_to_cache(folder, items_copy)
-    return {"ok": True, "items": items_copy, "burst_id": merged_bid}
+    return {"ok": True, "items": items_copy, "burst_id": merged_bid, "undo_count": len(_undo_stack)}
 
 
 @app.post("/api/mark-reviewed")
 def mark_reviewed(req: MarkReviewedRequest) -> dict[str, Any]:
     with _state_lock:
         folder = Path(_scan_state["folder"]) if _scan_state["folder"] else None
+        _push_undo_snapshot_locked()
         found = False
         for item in _scan_state["items"]:
             if req.burst_id and item.get("burst_id") == req.burst_id:
@@ -534,12 +565,30 @@ def mark_reviewed(req: MarkReviewedRequest) -> dict[str, Any]:
                 item["reviewed"] = req.reviewed
                 found = True
         if not found:
+            if _undo_stack:
+                _undo_stack.pop()
             raise HTTPException(status_code=404, detail="Eintrag nicht gefunden")
         items_copy = list(_scan_state["items"])
 
     if folder:
         _save_state_to_cache(folder, items_copy)
-    return {"ok": True}
+    return {"ok": True, "undo_count": len(_undo_stack)}
+
+
+@app.post("/api/undo")
+def undo_last_action() -> dict[str, Any]:
+    with _state_lock:
+        if not _undo_stack:
+            raise HTTPException(status_code=400, detail="Nichts zum Rückgängigmachen vorhanden")
+        folder = Path(_scan_state["folder"]) if _scan_state["folder"] else None
+        prev_items = _undo_stack.pop()
+        _scan_state["items"] = prev_items
+        remaining = len(_undo_stack)
+        items_copy = list(prev_items)
+
+    if folder:
+        _save_state_to_cache(folder, items_copy)
+    return {"ok": True, "items": items_copy, "undo_count": remaining}
 
 
 @app.post("/api/folder-done")
@@ -747,12 +796,103 @@ def get_import_status() -> dict[str, Any]:
         }
 
 
+def _parse_semver(tag: str) -> Optional[tuple[int, int, int]]:
+    m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)$", tag.strip())
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+@app.get("/api/check-update")
+def check_update() -> dict[str, Any]:
+    global _update_check_cache
+    if _update_check_cache is not None:
+        return _update_check_cache
+
+    result: dict[str, Any] = {
+        "current": APP_VERSION,
+        "latest": APP_VERSION,
+        "update_available": False,
+        "url": f"https://github.com/{GITHUB_REPO}/releases/latest",
+    }
+    try:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
+            headers={"User-Agent": f"PhotoCuller/{APP_VERSION}"},
+        )
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        latest_tag = str(data.get("tag_name") or "").strip()
+        cur_v = _parse_semver(APP_VERSION)
+        lat_v = _parse_semver(latest_tag)
+        if cur_v and lat_v:
+            result["latest"] = latest_tag.lstrip("v")
+            result["update_available"] = lat_v > cur_v
+            if data.get("html_url"):
+                result["url"] = str(data["html_url"])
+    except Exception:
+        pass
+    _update_check_cache = result
+    return result
+
+
+@app.get("/api/cache/info")
+def get_cache_info() -> dict[str, Any]:
+    total_bytes = 0
+    file_count = 0
+    if CACHE_BASE.is_dir():
+        for p in CACHE_BASE.rglob("*"):
+            if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".tmp"}:
+                try:
+                    total_bytes += p.stat().st_size
+                    file_count += 1
+                except Exception:
+                    pass
+    return {
+        "preview_files": file_count,
+        "size_mb": round(total_bytes / (1024 * 1024), 1),
+    }
+
+
+@app.post("/api/cache/clear-previews")
+def clear_preview_cache() -> dict[str, Any]:
+    freed_bytes = 0
+    deleted = 0
+    if CACHE_BASE.is_dir():
+        for p in list(CACHE_BASE.rglob("*")):
+            if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".tmp"}:
+                try:
+                    sz = p.stat().st_size
+                    p.unlink()
+                    freed_bytes += sz
+                    deleted += 1
+                except Exception:
+                    pass
+    return {
+        "ok": True,
+        "deleted": deleted,
+        "freed_mb": round(freed_bytes / (1024 * 1024), 1),
+    }
+
+
 @app.get("/api/exif")
 def get_exif_exposure(path: str = Query(...)) -> dict[str, Any]:
     img_path = Path(path)
     if not img_path.is_file():
         raise HTTPException(status_code=404, detail="Bild nicht gefunden")
     exposure = read_exif_exposure(img_path)
+    try:
+        cache_dir = get_preview_cache_dir(CACHE_BASE, img_path.parent)
+        img = load_oriented_preview(img_path, cache_dir=cache_dir)
+        small = img.copy()
+        small.thumbnail((256, 256), Image.Resampling.BILINEAR)
+        gray = cv2.cvtColor(np.asarray(small), cv2.COLOR_RGB2GRAY)
+        hist, clip_high, clip_low = compute_histogram_and_clipping(gray)
+        exposure["hist"] = hist
+        exposure["clip_high_pct"] = clip_high
+        exposure["clip_low_pct"] = clip_low
+    except Exception:
+        pass
     with _state_lock:
         for item in _scan_state["items"]:
             if item.get("path") == path:
