@@ -495,3 +495,54 @@ def split_burst_items(
         reset_reviewed=True,
     )
     return items
+
+
+def merge_burst_with_previous(
+    items: list[dict[str, Any]],
+    target_path: str,
+    blur_threshold: float = 82.0,
+) -> tuple[list[dict[str, Any]], str]:
+    """Merge the photo or burst at target_path with the immediately preceding photo or burst."""
+    target_idx = next((i for i, it in enumerate(items) if it.get("path") == target_path), None)
+    if target_idx is None:
+        raise ValueError("Bild nicht im aktuellen Scan gefunden")
+
+    cur_bid = items[target_idx].get("burst_id")
+    if cur_bid:
+        cur_indices = [i for i, it in enumerate(items) if it.get("burst_id") == cur_bid]
+    else:
+        cur_indices = [target_idx]
+
+    first_cur_idx = cur_indices[0]
+    if first_cur_idx == 0:
+        raise ValueError("Kein vorheriges Bild zum Verbinden vorhanden")
+
+    prev_item = items[first_cur_idx - 1]
+    prev_bid = prev_item.get("burst_id")
+    if prev_bid:
+        prev_indices = [i for i, it in enumerate(items) if it.get("burst_id") == prev_bid]
+    else:
+        prev_indices = [first_cur_idx - 1]
+
+    if prev_bid and cur_bid and prev_bid == cur_bid:
+        raise ValueError("Bilder gehören bereits zur selben Serie")
+
+    merged_bid = prev_bid or cur_bid
+    if not merged_bid:
+        existing_nums = []
+        for it in items:
+            bid = str(it.get("burst_id") or "")
+            m = re.match(r"^B(\d+)", bid)
+            if m:
+                existing_nums.append(int(m.group(1)))
+        next_num = (max(existing_nums) + 1) if existing_nums else 1
+        merged_bid = f"B{next_num:03d}"
+
+    combined = [items[i] for i in sorted(set(prev_indices + cur_indices))]
+    _apply_group_ranking(
+        combined,
+        merged_bid,
+        blur_threshold=blur_threshold,
+        reset_reviewed=True,
+    )
+    return items, str(merged_bid)

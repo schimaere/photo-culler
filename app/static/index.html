@@ -552,9 +552,9 @@
       <option value="">Projektordner wählen…</option>
     </select>
     <input id="folderInput" type="text" placeholder="Oder Ordnerpfad eingeben / über Ordner… wählen" />
-    <button id="browseFolderBtn" title="Beliebigen Bilder-Ordner im Explorer wählen">Ordner…</button>
+    <button id="browseFolderBtn" title="Beliebigen Bilder-Ordner im Explorer wählen" data-i18n="browseBtn">Ordner…</button>
     <label style="font-size:12px;color:var(--muted)" title="Unterhalb dieses Werts wird ein Bild als unscharf markiert (bei Nachtfotos automatisch toleranter)">
-      Unschärfe:
+      <span data-i18n="blurLabel">Unschärfe:</span>
       <input id="blurThreshold" type="number" value="82" min="20" max="250" style="width:58px" />
     </label>
     <label style="font-size:12px;color:var(--muted)" title="Maximaler Zeitabstand in Sekunden zwischen Bildern einer Serie">
@@ -563,11 +563,12 @@
     </label>
     <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:4px;" title="Wenn aktiv, werden auch sehr ähnliche Stativ-Aufnahmen bis 25s Abstand als Serie gruppiert">
       <input id="groupStaticDups" type="checkbox" />
-      Stativ-Serien (25s)
+      <span data-i18n="tripodLabel">Stativ-Serien (25s)</span>
     </label>
-    <button class="primary" id="scanBtn">Scannen</button>
-    <button id="rescanBtn" title="Cache ignorieren und neu analysieren">Neu scannen</button>
+    <button class="primary" id="scanBtn" data-i18n="scanBtn">Scannen</button>
+    <button id="rescanBtn" title="Cache ignorieren und neu analysieren" data-i18n="rescanBtn">Neu scannen</button>
     <button class="success" id="openImportBtn" title="Fotos &amp; Videos von SD-Karte oder Ordner importieren">+ Import</button>
+    <button id="langToggleBtn" title="Sprache wechseln / Switch language" style="font-weight:700;padding:6px 9px;">DE</button>
   </header>
 
   <div class="progress-wrap" id="progressWrap">
@@ -576,48 +577,49 @@
   </div>
 
   <div class="toolbar">
-    <div class="tab active" data-filter="all">Alle (<span id="cAll">0</span>)</div>
-    <div class="tab" data-filter="bursts">Serien / Doppelte (<span id="cBursts">0</span>)</div>
-    <div class="tab" data-filter="issues">Unscharf / Fehlfokus (<span id="cIssues">0</span>)</div>
-    <div class="tab" data-filter="best">Favoriten Grün (<span id="cBest">0</span>)</div>
-    <div class="tab" data-filter="reject">Aussortiert Rot (<span id="cReject">0</span>)</div>
+    <div class="tab active" data-filter="all"><span data-i18n="tabAll">Alle</span> (<span id="cAll">0</span>)</div>
+    <div class="tab" data-filter="bursts"><span data-i18n="tabBursts">Serien / Doppelte</span> (<span id="cBursts">0</span>)</div>
+    <div class="tab" data-filter="issues"><span data-i18n="tabIssues">Unscharf / Fehlfokus</span> (<span id="cIssues">0</span>)</div>
+    <div class="tab" data-filter="best"><span data-i18n="tabBest">Favoriten Grün</span> (<span id="cBest">0</span>)</div>
+    <div class="tab" data-filter="reject"><span data-i18n="tabReject">Aussortiert Rot</span> (<span id="cReject">0</span>)</div>
     <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:4px;margin-left:6px;" title="Bereits als erledigt abgehakte Bilder/Serien ausblenden">
       <input id="onlyOpenChk" type="checkbox" />
-      Nur offene
+      <span data-i18n="onlyOpen">Nur offene</span>
     </label>
     <span class="badge" id="burstProgressBadge" style="display:none;"></span>
     <div class="spacer"></div>
     <button id="toggleFocusBtn" title="Messpunkt / Gesicht im Bild anzeigen">Fokus-Punkt: An</button>
-    <button id="resetFocusBtn" title="Auf automatisch erkannten Fokus zurücksetzen (R)" disabled>Auto-Fokus (R)</button>
+    <button id="resetFocusBtn" title="Auf automatisch erkannten Fokus zurücksetzen (R)" disabled data-i18n="autoFocusBtn">Auto-Fokus (R)</button>
     <button id="toggleRawZoomBtn" title="Beim Zoomen echte 24-MP-RAW-Daten statt Kamera-Preview laden (Q)">RAW-Zoom (24 MP): Aus</button>
-    <button id="toggleCropBtn" title="Leertaste">100%-Fokus-Crop (Space)</button>
+    <button id="toggleCropBtn" title="Leertaste" data-i18n="cropBtn">100%-Fokus-Crop (Space)</button>
     <button id="folderDoneBtn" title="Diesen Ordner für deine Übersicht als erledigt abhaken" disabled>Ordner abhaken ✓</button>
     <button class="success" id="exportXmpBtn" disabled>XMP für Capture One schreiben</button>
-    <button class="danger" id="moveRejectedBtn" disabled>Rote nach _Aussortiert verschieben</button>
+    <button class="danger" id="moveRejectedBtn" disabled data-i18n="moveRejectBtn">Rote nach _Aussortiert verschieben</button>
   </div>
 
   <main>
     <div class="sidebar" id="sidebar"></div>
     <div class="stage" id="stage">
       <div class="empty-state">
-        <h3>Bereit zum Aussortieren</h3>
-        <p>Wähle oben einen deiner offenen Ordner (z. B. <code>2025-03 Arco</code>) und klicke auf <b>Scannen</b>.<br/>
-        Das Tool gruppiert Serien automatisch, prüft Schärfe &amp; Gesichtsfokus und schreibt sichere <code>.xmp</code>-Markierungen für Capture One 20.</p>
+        <h3 data-i18n="readyTitle">Bereit zum Aussortieren</h3>
+        <p data-i18n="readyText">Wähle oben einen Ordner über das Dropdown oder <b>Ordner…</b> und klicke auf <b>Scannen</b>.<br/>
+        Das Tool gruppiert Serien automatisch, prüft Schärfe &amp; Motivfokus und schreibt sichere <code>.xmp</code>-Markierungen.</p>
       </div>
     </div>
   </main>
 
   <div class="kbd-bar">
-    <span><kbd>←</kbd> <kbd>→</kbd> Navigieren</span>
-    <span><kbd>3</kbd> Grün (Top)</span>
-    <span><kbd>2</kbd> Gelb (Duplikat)</span>
-    <span><kbd>1</kbd> Rot (Aussortieren)</span>
-    <span><kbd>0</kbd> Neutral</span>
-    <span><kbd>Space</kbd> 100%-Fokus-Crop</span>
-    <span><kbd>Q</kbd> RAW-Zoom (24 MP)</span>
-    <span><kbd>Klick / Ziehen</kbd> Ausschnitt wählen &amp; verschieben</span>
-    <span><kbd>R</kbd> Auto-Fokus</span>
-    <span><kbd>E</kbd> Erledigt ✓</span>
+    <span><kbd>←</kbd> <kbd>→</kbd> <span data-i18n="kbdNav">Navigieren</span></span>
+    <span><kbd>3</kbd> <span data-i18n="kbd3">Grün</span></span>
+    <span><kbd>2</kbd> <span data-i18n="kbd2">Gelb</span></span>
+    <span><kbd>1</kbd> <span data-i18n="kbd1">Rot</span></span>
+    <span><kbd>0</kbd> <span data-i18n="kbd0">Neutral</span></span>
+    <span><kbd>Shift+3</kbd> <span data-i18n="kbdShift3">Beste (Rest Gelb)</span></span>
+    <span><kbd>Shift+1</kbd> <span data-i18n="kbdShift1">Beste (Rest Rot)</span></span>
+    <span><kbd>Space</kbd> <span data-i18n="kbdCrop">100%-Crop</span></span>
+    <span><kbd>Q</kbd> RAW-Zoom</span>
+    <span><kbd>R</kbd> <span data-i18n="kbdReset">Auto-Fokus</span></span>
+    <span><kbd>E</kbd> <span data-i18n="kbdDone">Erledigt ✓</span></span>
     <span class="spacer"></span>
     <span class="stats" id="captureOneHint">In Capture One 20: Ctrl+A → Image → Load Metadata</span>
   </div>
@@ -702,9 +704,201 @@
       lastContextKey: "",
       pollTimer: null,
       captureOneMode: localStorage.getItem("photo_culler_c1_mode") !== "0",
+      lang: localStorage.getItem("photo_culler_lang") === "en" ? "en" : "de",
       importGroups: [],
       importPollTimer: null,
     };
+
+    const I18N = {
+      de: {
+        browseBtn: "Ordner…",
+        blurLabel: "Unschärfe:",
+        tripodLabel: "Stativ-Serien (25s)",
+        scanBtn: "Scannen",
+        rescanBtn: "Neu scannen",
+        tabAll: "Alle",
+        tabBursts: "Serien / Doppelte",
+        tabIssues: "Unscharf / Fehlfokus",
+        tabBest: "Favoriten Grün",
+        tabReject: "Aussortiert Rot",
+        onlyOpen: "Nur offene",
+        autoFocusBtn: "Auto-Fokus (R)",
+        cropBtn: "100%-Fokus-Crop (Space)",
+        moveRejectBtn: "Rote nach _Aussortiert verschieben",
+        readyTitle: "Bereit zum Aussortieren",
+        readyText: "Wähle oben einen Ordner über das Dropdown oder <b>Ordner…</b> und klicke auf <b>Scannen</b>.<br/>Das Tool gruppiert Serien automatisch, prüft Schärfe &amp; Motivfokus und schreibt sichere <code>.xmp</code>-Markierungen.",
+        kbdNav: "Navigieren",
+        kbd3: "Grün",
+        kbd2: "Gelb",
+        kbd1: "Rot",
+        kbd0: "Neutral",
+        kbdShift3: "Beste (Rest Gelb)",
+        kbdShift1: "Beste (Rest Rot)",
+        kbdCrop: "100%-Crop",
+        kbdReset: "Auto-Fokus",
+        kbdDone: "Erledigt ✓",
+        folderPlaceholder: "Oder Ordnerpfad eingeben / über Ordner… wählen",
+        chooseProject: "Projektordner wählen…",
+        openProjects: "Offene Projekte",
+        otherProjects: "Weitere Projekte",
+        focusOn: "Fokus-Punkt: An",
+        focusOff: "Fokus-Punkt: Aus",
+        rawOn: "RAW-Zoom (24 MP): An",
+        rawOff: "RAW-Zoom (24 MP): Aus",
+        folderDone: "Ordner erledigt ✓",
+        folderMarkDone: "Ordner abhaken ✓",
+        exportC1: "XMP für Capture One schreiben",
+        exportGeneric: "XMP-Bewertungen schreiben",
+        seriesDoneBadge: "Serien erledigt",
+        series: "Serie",
+        photos: "Bilder",
+        similarPhotos: "ähnliche Bilder",
+        compare: "Vergleich ↗",
+        compareSeries: "Serie vergleichen →",
+        backSingle: "← Einzelbild",
+        doneCheck: "Erledigt ✓",
+        markDoneE: "Als erledigt abhaken (E)",
+        seriesDoneCheck: "Serie erledigt ✓",
+        seriesMarkDone: "Serie abhaken",
+        bestRestYellow: "Beste (Rest Gelb)",
+        bestRestRed: "Beste (Rest Rot)",
+        red: "Rot",
+        splitHere: "✂ Ab hier teilen",
+        splitGroupHere: "✂ Gruppe ab hier teilen",
+        mergePrev: "🔗 Mit vorheriger verbinden",
+        sharpness: "Schärfe",
+        misfocus: "Fehlfokus",
+        blurry: "Unscharf",
+        night: "Nacht/Dunkel",
+        faceVisible: "Gesicht sichtbar",
+        recommended: "Empfohlen",
+        wholeGroup: "Ganze Gruppe",
+        zoomHint: "Im Zoom ziehen zum Verschieben · Klick zum Rauszoomen",
+        clickHint: "Auf beliebige Stelle klicken zum 100%-Vergleich",
+        emptyFilter: "Keine Bilder in diesem Filter.",
+        btnBest: "3 · Grün (Top)",
+        btnDup: "2 · Gelb (Duplikat)",
+        btnRej: "1 · Rot (Weg)",
+        btnOk: "0 · Neutral",
+        decBest: "Grün (Top / 5★)",
+        decDup: "Gelb (Duplikat / 3★)",
+        decRej: "Rot (Weg / 1★)",
+        decOk: "Neutral",
+        srcManual: "Manuell",
+        srcFace: "Gesicht",
+        srcAnimal: "Tier",
+        srcPerson: "Person",
+        srcPersonFace: "Person · Gesicht sichtbar",
+        srcAf: "Kamera-AF",
+        srcMap: "Schärfezentrum",
+        toastMerged: "Mit vorheriger Gruppe verbunden → Serie {bid}.",
+      },
+      en: {
+        browseBtn: "Folder…",
+        blurLabel: "Blur:",
+        tripodLabel: "Tripod bursts (25s)",
+        scanBtn: "Scan",
+        rescanBtn: "Rescan",
+        tabAll: "All",
+        tabBursts: "Bursts / Duplicates",
+        tabIssues: "Blurry / Misfocus",
+        tabBest: "Favorites Green",
+        tabReject: "Rejected Red",
+        onlyOpen: "Open only",
+        autoFocusBtn: "Auto-Focus (R)",
+        cropBtn: "100% Focus Crop (Space)",
+        moveRejectBtn: "Move Red to _Aussortiert",
+        readyTitle: "Ready to Cull",
+        readyText: "Pick a folder from the dropdown or <b>Folder…</b> above and click <b>Scan</b>.<br/>Automatically groups bursts, checks subject sharpness, and writes safe <code>.xmp</code> sidecars.",
+        kbdNav: "Navigate",
+        kbd3: "Green",
+        kbd2: "Yellow",
+        kbd1: "Red",
+        kbd0: "Neutral",
+        kbdShift3: "Best (Rest Yellow)",
+        kbdShift1: "Best (Rest Red)",
+        kbdCrop: "100% Crop",
+        kbdReset: "Auto-Focus",
+        kbdDone: "Done ✓",
+        folderPlaceholder: "Or enter folder path / click Folder…",
+        chooseProject: "Choose project folder…",
+        openProjects: "Open Projects",
+        otherProjects: "Other Projects",
+        focusOn: "Focus Point: On",
+        focusOff: "Focus Point: Off",
+        rawOn: "RAW Zoom (24 MP): On",
+        rawOff: "RAW Zoom (24 MP): Off",
+        folderDone: "Folder Done ✓",
+        folderMarkDone: "Mark Folder Done ✓",
+        exportC1: "Write XMP for Capture One",
+        exportGeneric: "Write XMP Ratings",
+        seriesDoneBadge: "Bursts done",
+        series: "Burst",
+        photos: "photos",
+        similarPhotos: "similar photos",
+        compare: "Compare ↗",
+        compareSeries: "Compare burst →",
+        backSingle: "← Single photo",
+        doneCheck: "Done ✓",
+        markDoneE: "Mark done (E)",
+        seriesDoneCheck: "Burst done ✓",
+        seriesMarkDone: "Mark burst done",
+        bestRestYellow: "Best (Rest Yellow)",
+        bestRestRed: "Best (Rest Red)",
+        red: "Red",
+        splitHere: "✂ Split here",
+        splitGroupHere: "✂ Split burst here",
+        mergePrev: "🔗 Merge with previous",
+        sharpness: "Sharpness",
+        misfocus: "Misfocus",
+        blurry: "Blurry",
+        night: "Night/Dark",
+        faceVisible: "Face visible",
+        recommended: "Recommended",
+        wholeGroup: "Whole burst",
+        zoomHint: "Drag to pan · Click to zoom out",
+        clickHint: "Click anywhere for 100% comparison",
+        emptyFilter: "No photos in this filter.",
+        btnBest: "3 · Green (Best)",
+        btnDup: "2 · Yellow (Dup)",
+        btnRej: "1 · Red (Reject)",
+        btnOk: "0 · Neutral",
+        decBest: "Green (Best / 5★)",
+        decDup: "Yellow (Duplicate / 3★)",
+        decRej: "Red (Reject / 1★)",
+        decOk: "Neutral",
+        srcManual: "Manual",
+        srcFace: "Face",
+        srcAnimal: "Animal",
+        srcPerson: "Person",
+        srcPersonFace: "Person · Face visible",
+        srcAf: "Camera AF",
+        srcMap: "Sharpness center",
+        toastMerged: "Merged with previous group → Burst {bid}.",
+      },
+    };
+
+    function t(key, vars = {}) {
+      const dict = I18N[state.lang] || I18N.de;
+      let str = dict[key] ?? I18N.de[key] ?? key;
+      for (const [k, v] of Object.entries(vars)) {
+        str = str.replace(`{${k}}`, String(v));
+      }
+      return str;
+    }
+
+    function applyLanguageUi() {
+      $("langToggleBtn").textContent = state.lang.toUpperCase();
+      $("folderInput").placeholder = t("folderPlaceholder");
+      document.querySelectorAll("[data-i18n]").forEach((el) => {
+        const key = el.dataset.i18n;
+        if (key === "readyText") el.innerHTML = t(key);
+        else el.textContent = t(key);
+      });
+      $("toggleFocusBtn").textContent = state.showFocusMarker ? t("focusOn") : t("focusOff");
+      $("toggleRawZoomBtn").textContent = state.rawZoom ? t("rawOn") : t("rawOff");
+      applyCaptureOneModeUi();
+    }
 
     const $ = (id) => document.getElementById(id);
 
@@ -721,16 +915,16 @@
       const res = await fetch("/api/folders");
       const data = await res.json();
       const sel = $("folderSelect");
-      sel.innerHTML = `<option value="">Projektordner wählen…</option>`;
+      sel.innerHTML = `<option value="">${t("chooseProject")}</option>`;
       const openOnly = data.folders.filter((f) => f.is_open);
       const rest = data.folders.filter((f) => !f.is_open);
       const formatLabel = (f) => {
         const prefix = f.folder_done ? "✓ " : (f.xmp_exported ? "✓ " : "");
         const details = [];
         if (f.xmp_exported) details.push("XMP ✓");
-        else if (f.folder_done) details.push("Erledigt");
-        if (f.bursts_total > 0) details.push(`${f.bursts_done}/${f.bursts_total} Serien`);
-        else if (f.scanned_count > 0) details.push(`${f.scanned_count} Bilder`);
+        else if (f.folder_done) details.push(t("doneCheck"));
+        if (f.bursts_total > 0) details.push(`${f.bursts_done}/${f.bursts_total} ${t("series")}`);
+        else if (f.scanned_count > 0) details.push(`${f.scanned_count} ${t("photos")}`);
         const baseName = f.year ? `${f.year} / ${f.name}` : f.name;
         return `${prefix}${baseName}${details.length ? ` (${details.join(" · ")})` : ""}`;
       };
@@ -746,8 +940,8 @@
         }
         sel.appendChild(grp);
       };
-      addGroup(`Offene Projekte (${openOnly.length})`, openOnly);
-      addGroup(`Weitere Projekte (${rest.length})`, rest);
+      addGroup(`${t("openProjects")} (${openOnly.length})`, openOnly);
+      addGroup(`${t("otherProjects")} (${rest.length})`, rest);
       if (prevVal) sel.value = prevVal;
     }
 
@@ -830,7 +1024,7 @@
       if (bursts.size > 0) {
         const bDone = Array.from(bursts.values()).filter(Boolean).length;
         bBadge.style.display = "inline-block";
-        bBadge.textContent = `Serien erledigt: ${bDone} / ${bursts.size}`;
+        bBadge.textContent = `${t("seriesDoneBadge")}: ${bDone} / ${bursts.size}`;
         bBadge.className = bDone === bursts.size ? "badge green" : "badge";
       } else {
         bBadge.style.display = "none";
@@ -841,7 +1035,7 @@
       const fdBtn = $("folderDoneBtn");
       fdBtn.disabled = !state.folder;
       fdBtn.className = state.folderDone ? "success" : "";
-      fdBtn.textContent = state.folderDone ? "Ordner erledigt ✓" : "Ordner abhaken ✓";
+      fdBtn.textContent = state.folderDone ? t("folderDone") : t("folderMarkDone");
     }
 
     function thumbUrl(path, size = 400) {
@@ -928,8 +1122,8 @@
 
           const head = document.createElement("div");
           head.className = "burst-group-head";
-          head.title = state.filter === "bursts" ? `Serie ${bid}` : `Klicken für Seiten-an-Seiten-Vergleich von Serie ${bid}`;
-          head.innerHTML = `<span>Serie ${bid} · ${groupEntries.length} Bilder</span><span>${allDone ? '<span style="color:var(--green);">✓</span>' : (state.filter !== "bursts" ? '<span style="font-weight:400;opacity:0.8;">Vergleich ↗</span>' : '')}</span>`;
+          head.title = state.filter === "bursts" ? `${t("series")} ${bid}` : `${t("compareSeries")} ${bid}`;
+          head.innerHTML = `<span>${t("series")} ${bid} · ${groupEntries.length} ${t("photos")}</span><span>${allDone ? '<span style="color:var(--green);">✓</span>' : (state.filter !== "bursts" ? `<span style="font-weight:400;opacity:0.8;">${t("compare")}</span>` : '')}</span>`;
           head.onclick = () => {
             state.selectedIndex = startIdx;
             if (state.filter !== "bursts") state.burstCompareMode = true;
@@ -949,7 +1143,7 @@
     }
 
     function decisionLabel(d) {
-      return { best: "Grün (Top / 5★)", duplicate: "Gelb (Duplikat / 3★)", reject: "Rot (Weg / 1★)", ok: "Neutral" }[d] || d;
+      return { best: t("decBest"), duplicate: t("decDup"), reject: t("decRej"), ok: t("decOk") }[d] || d;
     }
 
     async function setDecision(item, decision) {
@@ -1020,12 +1214,12 @@
     }
 
     function focusSourceLabel(item) {
-      if (state.customFocus) return "Manuell";
-      if (item.focus_source === "face") return "Gesicht";
-      if (item.focus_source === "animal") return item.animal_label ? `Tier · ${item.animal_label}` : "Tier";
-      if (item.focus_source === "person") return (item.face_visibility >= 0.35) ? "Person · Gesicht sichtbar" : "Person";
-      if (item.focus_source === "camera_af") return "Kamera-AF";
-      return item.face_count ? "Gesicht" : "Schärfezentrum";
+      if (state.customFocus) return t("srcManual");
+      if (item.focus_source === "face") return t("srcFace");
+      if (item.focus_source === "animal") return item.animal_label ? `${t("srcAnimal")} · ${item.animal_label}` : t("srcAnimal");
+      if (item.focus_source === "person") return (item.face_visibility >= 0.35) ? t("srcPersonFace") : t("srcPerson");
+      if (item.focus_source === "camera_af") return t("srcAf");
+      return item.face_count ? t("srcFace") : t("srcMap");
     }
 
     function renderFocusMarker(item) {
@@ -1120,6 +1314,44 @@
       return !!firstMember && firstMember.path !== item.path;
     }
 
+    function canMergeWithPrevious(item) {
+      if (!item) return false;
+      if (item.burst_id) {
+        const firstIdx = state.items.findIndex((i) => i.burst_id === item.burst_id);
+        return firstIdx > 0;
+      }
+      const idx = state.items.findIndex((i) => i.path === item.path);
+      return idx > 0;
+    }
+
+    async function mergeBurstWithPrevious(item) {
+      if (!canMergeWithPrevious(item)) return;
+      const blurThreshold = Number($("blurThreshold").value) || 82;
+      const res = await fetch("/api/merge-burst", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          target_path: item.path,
+          blur_threshold: blurThreshold,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showToast((err.detail || res.statusText));
+        return;
+      }
+      const data = await res.json();
+      const targetPath = item.path;
+      state.items = data.items || state.items;
+      state.customFocus = null;
+      const list = filteredItems();
+      const nextIdx = list.findIndex((i) => i.path === targetPath);
+      if (nextIdx >= 0) state.selectedIndex = nextIdx;
+      renderAll();
+      loadFolders();
+      showToast(t("toastMerged", { bid: data.burst_id || "" }));
+    }
+
     function formatExifCompact(item) {
       const parts = [];
       if (item.shutter_speed) parts.push(item.shutter_speed);
@@ -1203,7 +1435,7 @@
       const stage = $("stage");
       const list = filteredItems();
       if (!list.length) {
-        stage.innerHTML = `<div class="empty-state"><p>Keine Bilder in diesem Filter.</p></div>`;
+        stage.innerHTML = `<div class="empty-state"><p>${t("emptyFilter")}</p></div>`;
         return;
       }
       const cur = list[state.selectedIndex];
@@ -1217,19 +1449,23 @@
         const thumbSize = burstMembers.length <= 2 ? 1400 : (burstMembers.length === 3 ? 1100 : 800);
         const cropSize = burstMembers.length <= 2 ? 500 : 420;
         const allReviewed = burstMembers.every((m) => !!m.reviewed);
+        const canMerge = canMergeWithPrevious(cur);
         stage.innerHTML = `
           <div class="viewer-header">
-            ${state.filter !== "bursts" ? `<button id="exitBurstCompareBtn" title="Zurück zur Einzelbild-Ansicht">← Einzelbild</button>` : ''}
-            <b>Serie ${cur.burst_id}</b>
-            <span class="badge">${burstMembers.length} ähnliche Bilder</span>
-            <button class="${allReviewed ? 'success' : ''}" id="burstDoneBtn">${allReviewed ? 'Erledigt ✓' : 'Als erledigt abhaken (E)'}</button>
-            <span class="stats">${state.cropMode ? "Im Zoom ziehen zum Verschieben · Klick zum Rauszoomen" : "Auf beliebige Stelle klicken zum 100%-Vergleich"}</span>
+            ${state.filter !== "bursts" ? `<button id="exitBurstCompareBtn">${t("backSingle")}</button>` : ''}
+            <b>${t("series")} ${cur.burst_id}</b>
+            <span class="badge">${burstMembers.length} ${t("similarPhotos")}</span>
+            <button class="${allReviewed ? 'success' : ''}" id="burstDoneBtn">${allReviewed ? t("doneCheck") : t("markDoneE")}</button>
+            ${canMerge ? `<button id="mergeBurstBtn">${t("mergePrev")}</button>` : ''}
+            <span class="stats">${state.cropMode ? t("zoomHint") : t("clickHint")}</span>
           </div>
           <div class="burst-grid ${gridClass}" id="burstGrid"></div>
         `;
         const exitBtn = $("exitBurstCompareBtn");
         if (exitBtn) exitBtn.onclick = () => { state.burstCompareMode = false; renderStage(); };
         $("burstDoneBtn").onclick = () => toggleReviewed(cur, false);
+        const mergeBtn = $("mergeBurstBtn");
+        if (mergeBtn) mergeBtn.onclick = () => mergeBurstWithPrevious(cur);
         const grid = $("burstGrid");
         const zoomImgs = [];
         burstMembers.forEach((m, bIdx) => {
@@ -1246,19 +1482,19 @@
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
               <b>${m.filename}</b>
-              <span class="badge ${m.is_burst_best ? 'green' : ''}">Schärfe ${m.subject_sharpness} · ${focusSourceLabel(m)}</span>
+              <span class="badge ${m.is_burst_best ? 'green' : ''}">${t("sharpness")} ${m.subject_sharpness} · ${focusSourceLabel(m)}</span>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-              ${m.misfocus ? '<span class="badge orange">Fehlfokus</span>' : ''}
-              ${m.blurry ? '<span class="badge red">Unscharf</span>' : ''}
+              ${m.misfocus ? `<span class="badge orange">${t("misfocus")}</span>` : ''}
+              ${m.blurry ? `<span class="badge red">${t("blurry")}</span>` : ''}
               <span class="badge">${decisionLabel(m.decision)}</span>
               <span class="badge" data-exif-path="${m.path}" style="${exifCompact ? '' : 'display:none;'}">${exifCompact}</span>
-              ${bIdx > 0 ? `<button data-act="split" style="margin-left:auto;padding:2px 8px;font-size:11px;" title="Gruppe ab diesem Bild teilen — alles ab hier wird eine neue Gruppe">✂ Ab hier teilen</button>` : ''}
+              ${bIdx > 0 ? `<button data-act="split" style="margin-left:auto;padding:2px 8px;font-size:11px;">${t("splitHere")}</button>` : ''}
             </div>
             <div style="display:flex;gap:6px;">
-              <button class="primary" style="flex:1" data-act="best">Beste (Rest Gelb)</button>
-              <button class="success" style="flex:1" data-act="best-rej">Beste (Rest Rot)</button>
-              <button class="danger" data-act="rej">Rot</button>
+              <button class="primary" style="flex:1" data-act="best">${t("bestRestYellow")}</button>
+              <button class="success" style="flex:1" data-act="best-rej">${t("bestRestRed")}</button>
+              <button class="danger" data-act="rej">${t("red")}</button>
             </div>
           `;
           const imgEl = card.querySelector(".burst-img-wrap img");
@@ -1279,18 +1515,19 @@
       const markerHtml = renderFocusMarker(cur);
       const focusTypeLabel = focusSourceLabel(cur);
       const canSplit = isSplitCandidate(cur);
+      const canMergeSingle = canMergeWithPrevious(cur);
       const burstMembersForCur = cur.burst_id ? state.items.filter((i) => i.burst_id === cur.burst_id) : [];
       const burstAllReviewed = burstMembersForCur.length > 0 && burstMembersForCur.every((m) => !!m.reviewed);
       stage.innerHTML = `
         <div class="viewer-header">
           <b>${cur.filename}</b>
           <span class="badge">${cur.width} × ${cur.height}</span>
-          <span class="badge">Schärfe: ${cur.subject_sharpness} (${focusTypeLabel})</span>
-          ${cur.is_night ? `<span class="badge">Nacht/Dunkel</span>` : ''}
-          ${cur.face_visibility >= 0.35 ? `<span class="badge green">Gesicht sichtbar</span>` : ''}
-          ${cur.burst_id ? `<span class="badge yellow">Serie ${cur.burst_id} (${cur.burst_size}×)</span>` : ''}
-          ${cur.misfocus ? `<span class="badge orange">Fehlfokus</span>` : ''}
-          ${cur.blurry ? `<span class="badge red">Unscharf</span>` : ''}
+          <span class="badge">${t("sharpness")}: ${cur.subject_sharpness} (${focusTypeLabel})</span>
+          ${cur.is_night ? `<span class="badge">${t("night")}</span>` : ''}
+          ${cur.face_visibility >= 0.35 ? `<span class="badge green">${t("faceVisible")}</span>` : ''}
+          ${cur.burst_id ? `<span class="badge yellow">${t("series")} ${cur.burst_id} (${cur.burst_size}×)</span>` : ''}
+          ${cur.misfocus ? `<span class="badge orange">${t("misfocus")}</span>` : ''}
+          ${cur.blurry ? `<span class="badge red">${t("blurry")}</span>` : ''}
         </div>
         <div class="single-grid">
           <div class="img-box">
@@ -1301,7 +1538,7 @@
           </div>
           <div class="crop-panel">
             <div style="font-size:12px;color:var(--muted);display:flex;justify-content:space-between;">
-              <span>100%-Fokus-Crop (${focusTypeLabel})</span>
+              <span>100%-Crop (${focusTypeLabel})</span>
               <span>${decisionLabel(cur.decision)}</span>
             </div>
             <img src="${cropUrl(cur, 420)}" alt="Focus Crop" />
@@ -1309,28 +1546,29 @@
               ${renderExifGridHtml(cur)}
             </div>
             <div class="action-row">
-              <button class="btn-best ${cur.decision === 'best' ? 'active' : ''}" data-dec="best">3 · Grün (Top)</button>
-              <button class="btn-dup ${cur.decision === 'duplicate' ? 'active' : ''}" data-dec="duplicate">2 · Gelb (Duplikat)</button>
-              <button class="btn-rej ${cur.decision === 'reject' ? 'active' : ''}" data-dec="reject">1 · Rot (Weg)</button>
-              <button class="btn-ok ${cur.decision === 'ok' ? 'active' : ''}" data-dec="ok">0 · Neutral</button>
+              <button class="btn-best ${cur.decision === 'best' ? 'active' : ''}" data-dec="best">${t("btnBest")}</button>
+              <button class="btn-dup ${cur.decision === 'duplicate' ? 'active' : ''}" data-dec="duplicate">${t("btnDup")}</button>
+              <button class="btn-rej ${cur.decision === 'reject' ? 'active' : ''}" data-dec="reject">${t("btnRej")}</button>
+              <button class="btn-ok ${cur.decision === 'ok' ? 'active' : ''}" data-dec="ok">${t("btnOk")}</button>
             </div>
             ${cur.burst_id ? `
               <div class="burst-box">
                 <div class="burst-box-title">
-                  <span>Serie ${cur.burst_id} · Ganze Gruppe (${cur.burst_size} Bilder)</span>
-                  ${cur.is_burst_best ? '<span style="color:var(--green);">Empfohlen</span>' : ''}
+                  <span>${t("series")} ${cur.burst_id} · ${t("wholeGroup")} (${cur.burst_size} ${t("photos")})</span>
+                  ${cur.is_burst_best ? `<span style="color:var(--green);">${t("recommended")}</span>` : ''}
                 </div>
                 <div class="action-row">
-                  <button class="primary" id="singleBurstBestBtn" title="Dieses Bild als Beste (Grün), Rest der Gruppe als Duplikat (Gelb)">Beste (Rest Gelb)</button>
-                  <button class="success" id="singleBurstBestRejBtn" title="Dieses Bild als Beste (Grün), Rest der Gruppe als Aussortiert (Rot)">Beste (Rest Rot)</button>
+                  <button class="primary" id="singleBurstBestBtn">${t("bestRestYellow")}</button>
+                  <button class="success" id="singleBurstBestRejBtn">${t("bestRestRed")}</button>
                 </div>
                 <div class="action-row">
-                  <button class="${burstAllReviewed ? 'success' : ''}" id="singleBurstDoneBtn">${burstAllReviewed ? 'Serie erledigt ✓' : 'Serie abhaken'}</button>
-                  <button id="jumpBurstBtn">Serie vergleichen →</button>
+                  <button class="${burstAllReviewed ? 'success' : ''}" id="singleBurstDoneBtn">${burstAllReviewed ? t("seriesDoneCheck") : t("seriesMarkDone")}</button>
+                  <button id="jumpBurstBtn">${t("compareSeries")}</button>
                 </div>
-                ${canSplit ? `<button id="splitBurstBtn" title="Gruppe ab diesem Bild teilen — alles ab hier wird eine neue Gruppe">✂ Gruppe ab hier teilen</button>` : ''}
+                ${canSplit ? `<button id="splitBurstBtn">${t("splitGroupHere")}</button>` : ''}
+                ${canMergeSingle ? `<button id="mergeBurstBtn">${t("mergePrev")}</button>` : ''}
               </div>
-            ` : ''}
+            ` : (canMergeSingle ? `<button id="mergeBurstBtn">${t("mergePrev")}</button>` : '')}
           </div>
         </div>
       `;
@@ -1354,9 +1592,9 @@
       const sbd = $("singleBurstDoneBtn");
       if (sbd) sbd.onclick = () => setBurstReviewed(cur.burst_id, !burstAllReviewed, false);
       const sb = $("splitBurstBtn");
-      if (sb) {
-        sb.onclick = () => splitBurstAt(cur);
-      }
+      if (sb) sb.onclick = () => splitBurstAt(cur);
+      const mb = $("mergeBurstBtn");
+      if (mb) mb.onclick = () => mergeBurstWithPrevious(cur);
     }
 
     function renderAll() {
@@ -1466,13 +1704,13 @@
     };
     $("toggleFocusBtn").onclick = () => {
       state.showFocusMarker = !state.showFocusMarker;
-      $("toggleFocusBtn").textContent = `Fokus-Punkt: ${state.showFocusMarker ? "An" : "Aus"}`;
+      $("toggleFocusBtn").textContent = state.showFocusMarker ? t("focusOn") : t("focusOff");
       renderStage();
     };
     function toggleRawZoom() {
       state.rawZoom = !state.rawZoom;
       const btn = $("toggleRawZoomBtn");
-      btn.textContent = `RAW-Zoom (24 MP): ${state.rawZoom ? "An" : "Aus"}`;
+      btn.textContent = state.rawZoom ? t("rawOn") : t("rawOff");
       btn.className = state.rawZoom ? "primary" : "";
       if (state.rawZoom && state.filter === "bursts") state.cropMode = true;
       renderStage();
@@ -1495,7 +1733,7 @@
     function applyCaptureOneModeUi() {
       const c1 = !!state.captureOneMode;
       $("importC1ModeChk").checked = c1;
-      $("exportXmpBtn").textContent = c1 ? "XMP für Capture One schreiben" : "XMP-Bewertungen schreiben";
+      $("exportXmpBtn").textContent = c1 ? t("exportC1") : t("exportGeneric");
       $("captureOneHint").style.display = c1 ? "inline" : "none";
     }
 
@@ -1569,6 +1807,12 @@
         e.preventDefault();
         state.cropMode = !state.cropMode;
         renderStage();
+      } else if (e.shiftKey && e.code === "Digit3" && cur.burst_id) {
+        e.preventDefault();
+        pickBurstBest(cur.burst_id, cur.path, false);
+      } else if (e.shiftKey && e.code === "Digit1" && cur.burst_id) {
+        e.preventDefault();
+        pickBurstBest(cur.burst_id, cur.path, true);
       } else if (e.key === "1") {
         setDecision(cur, "reject");
         if (state.selectedIndex < list.length - 1) { state.selectedIndex++; renderAll(); }
@@ -1867,9 +2111,16 @@
       applyCaptureOneModeUi();
     };
     $("startImportBtn").onclick = startImportCopy;
+    $("langToggleBtn").onclick = () => {
+      state.lang = state.lang === "de" ? "en" : "de";
+      localStorage.setItem("photo_culler_lang", state.lang);
+      applyLanguageUi();
+      loadFolders();
+      if (state.items.length) renderAll();
+    };
 
     (async () => {
-      applyCaptureOneModeUi();
+      applyLanguageUi();
       await loadFolders();
       await restoreActiveScan();
     })();

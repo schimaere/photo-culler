@@ -283,9 +283,16 @@ def load_oriented_preview(
             oriented = oriented.transpose(_ORIENT_TRANSPOSE[orientation])
 
     if cached_jpeg is not None:
-        tmp = cached_jpeg.with_suffix(".tmp")
-        oriented.save(tmp, format="JPEG", quality=90)
-        os.replace(tmp, cached_jpeg)
+        tmp = cached_jpeg.with_name(f".{cached_jpeg.name}.{threading.get_ident()}.tmp")
+        try:
+            oriented.save(tmp, format="JPEG", quality=90)
+            os.replace(tmp, cached_jpeg)
+        except Exception:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except Exception:
+                pass
 
     return oriented
 

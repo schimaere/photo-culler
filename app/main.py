@@ -21,7 +21,12 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from PIL import Image
 from pydantic import BaseModel
 
-from app.analyzer import analyze_image, group_and_suggest, split_burst_items
+from app.analyzer import (
+    analyze_image,
+    group_and_suggest,
+    merge_burst_with_previous,
+    split_burst_items,
+)
 from app.importer import (
     browse_for_folder,
     detect_import_sources,
@@ -96,6 +101,11 @@ class BurstBestRequest(BaseModel):
 class SplitBurstRequest(BaseModel):
     burst_id: str
     split_path: str
+    blur_threshold: float = 82.0
+
+
+class MergeBurstRequest(BaseModel):
+    target_path: str
     blur_threshold: float = 82.0
 
 
@@ -272,11 +282,31 @@ def _load_state_from_cache(folder: Path) -> Optional[list[dict[str, Any]]]:
         return None
     try:
         data = json.loads(state_file.read_text(encoding="utf-8"))
-        if isinstance(data, list) and all(Path(it["path"]).is_file() for it in data):
-            return data
+        if not isinstance(data, list):
+            return None
+        existing = [it for it in data if isinstance(it, dict) and Path(it.get("path", "")).is_file()]
+        if data and not existing:
+            return None
+        if len(existing) < len(data):
+            burst_counts: dict[str, int] = {}
+            for it in existing:
+                bid = it.get("burst_id")
+                if bid:
+                    burst_counts[bid] = burst_counts.get(bid, 0) + 1
+            for it in existing:
+                bid = it.get("burst_id")
+                if bid:
+                    cnt = burst_counts.get(bid, 0)
+                    if cnt < 2:
+                        it["burst_id"] = None
+                        it["burst_size"] = 1
+                        it["is_burst_best"] = False
+                    else:
+                        it["burst_size"] = cnt
+            _save_state_to_cache(folder, existing)
+        return existing
     except Exception:
         return None
-    return None
 
 
 def _run_scan_worker(req: ScanRequest) -> None:
@@ -469,6 +499,26 @@ def split_burst(req: SplitBurstRequest) -> dict[str, Any]:
     if folder:
         _save_state_to_cache(folder, items_copy)
     return {"ok": True, "items": items_copy}
+
+
+@app.post("/api/merge-burst")
+def merge_burst(req: MergeBurstRequest) -> dict[str, Any]:
+    with _state_lock:
+        folder = Path(_scan_state["folder"]) if _scan_state["folder"] else None
+        items_copy = [dict(it) for it in _scan_state["items"]]
+        try:
+            _, merged_bid = merge_burst_with_previous(
+                items_copy,
+                req.target_path,
+                blur_threshold=req.blur_threshold,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _scan_state["items"] = items_copy
+
+    if folder:
+        _save_state_to_cache(folder, items_copy)
+    return {"ok": True, "items": items_copy, "burst_id": merged_bid}
 
 
 @app.post("/api/mark-reviewed")
@@ -727,7 +777,11 @@ def get_thumbnail(
 
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=86)
-    return Response(content=buf.getvalue(), media_type="image/jpeg")
+    return Response(
+        content=buf.getvalue(),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
 
 
 @app.get("/api/crop")
@@ -761,7 +815,11 @@ def get_focus_crop(
     crop = img.crop((left, top, right, bottom))
     buf = io.BytesIO()
     crop.save(buf, format="JPEG", quality=92)
-    return Response(content=buf.getvalue(), media_type="image/jpeg")
+    return Response(
+        content=buf.getvalue(),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
 
 
 def _run_browse_dialog_cli() -> None:

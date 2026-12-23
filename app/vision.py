@@ -41,6 +41,7 @@ ANIMAL_CLASSES = {
 }
 
 _download_lock = threading.Lock()
+_models_ready = False
 _thread_local = threading.local()
 
 
@@ -56,7 +57,12 @@ class SubjectDetection:
 
 def ensure_models() -> tuple[bool, bool, bool]:
     """Download YuNet, YOLOv8n-pose, and YOLOv8n ONNX models once if missing."""
+    global _models_ready
+    if _models_ready:
+        return True, True, True
     with _download_lock:
+        if _models_ready:
+            return True, True, True
         MODELS_DIR.mkdir(parents=True, exist_ok=True)
         for path, url in (
             (YUNET_PATH, YUNET_URL),
@@ -70,7 +76,10 @@ def ensure_models() -> tuple[bool, bool, bool]:
                     tmp.replace(path)
                 except Exception:
                     pass
-    return YUNET_PATH.is_file(), YOLO_POSE_PATH.is_file(), YOLO_OBJ_PATH.is_file()
+        ready = (YUNET_PATH.is_file(), YOLO_POSE_PATH.is_file(), YOLO_OBJ_PATH.is_file())
+        if all(ready):
+            _models_ready = True
+        return ready
 
 
 def _get_yolo_net() -> Optional[cv2.dnn.Net]:
@@ -134,20 +143,28 @@ def _detect_faces_yunet(bgr: np.ndarray) -> list[tuple[list[float], float]]:
     return out
 
 
-def _detect_persons_yolo_pose(bgr: np.ndarray, conf_thresh: float = 0.42) -> list[SubjectDetection]:
-    net = _get_yolo_net()
-    if net is None:
-        return []
+def _letterbox_blob(bgr: np.ndarray) -> tuple[np.ndarray, float, int, int, int, int]:
     h, w = bgr.shape[:2]
     scale = min(640.0 / w, 640.0 / h)
     nw, nh = int(round(w * scale)), int(round(h * scale))
     pad_x, pad_y = (640 - nw) // 2, (640 - nh) // 2
-
     canvas = np.full((640, 640, 3), 114, dtype=np.uint8)
     canvas[pad_y : pad_y + nh, pad_x : pad_x + nw] = cv2.resize(
         bgr, (nw, nh), interpolation=cv2.INTER_LINEAR
     )
     blob = cv2.dnn.blobFromImage(canvas, 1.0 / 255.0, (640, 640), swapRB=True, crop=False)
+    return blob, scale, pad_x, pad_y, w, h
+
+
+def _detect_persons_yolo_pose(
+    bgr: np.ndarray,
+    conf_thresh: float = 0.42,
+    blob_info: Optional[tuple[np.ndarray, float, int, int, int, int]] = None,
+) -> list[SubjectDetection]:
+    net = _get_yolo_net()
+    if net is None:
+        return []
+    blob, scale, pad_x, pad_y, w, h = blob_info if blob_info is not None else _letterbox_blob(bgr)
 
     try:
         net.setInput(blob)
@@ -242,24 +259,15 @@ def _detect_persons_yolo_pose(bgr: np.ndarray, conf_thresh: float = 0.42) -> lis
     return results
 
 
-def _letterbox_blob(bgr: np.ndarray) -> tuple[np.ndarray, float, int, int, int, int]:
-    h, w = bgr.shape[:2]
-    scale = min(640.0 / w, 640.0 / h)
-    nw, nh = int(round(w * scale)), int(round(h * scale))
-    pad_x, pad_y = (640 - nw) // 2, (640 - nh) // 2
-    canvas = np.full((640, 640, 3), 114, dtype=np.uint8)
-    canvas[pad_y : pad_y + nh, pad_x : pad_x + nw] = cv2.resize(
-        bgr, (nw, nh), interpolation=cv2.INTER_LINEAR
-    )
-    blob = cv2.dnn.blobFromImage(canvas, 1.0 / 255.0, (640, 640), swapRB=True, crop=False)
-    return blob, scale, pad_x, pad_y, w, h
-
-
-def _detect_animals_yolo(bgr: np.ndarray, conf_thresh: float = 0.40) -> list[SubjectDetection]:
+def _detect_animals_yolo(
+    bgr: np.ndarray,
+    conf_thresh: float = 0.40,
+    blob_info: Optional[tuple[np.ndarray, float, int, int, int, int]] = None,
+) -> list[SubjectDetection]:
     net = _get_yolo_obj_net()
     if net is None:
         return []
-    blob, scale, pad_x, pad_y, w, h = _letterbox_blob(bgr)
+    blob, scale, pad_x, pad_y, w, h = blob_info if blob_info is not None else _letterbox_blob(bgr)
     try:
         net.setInput(blob)
         out = net.forward()  # (1, 84, 8400)
@@ -315,6 +323,13 @@ def _detect_animals_yolo(bgr: np.ndarray, conf_thresh: float = 0.40) -> list[Sub
     return results
 
 
+def _box_matches_subject(inner: list[float], outer: list[float]) -> bool:
+    ox, oy, ow, oh = outer
+    ix, iy, iw, ih = inner
+    icx, icy = ix + iw / 2.0, iy + ih / 2.0
+    return (ox <= icx <= ox + ow and oy <= icy <= oy + oh) or _iou(outer, inner) > 0.05
+
+
 def detect_subjects(
     rgb_img: np.ndarray,
 ) -> tuple[list[SubjectDetection], list[SubjectDetection], list[SubjectDetection]]:
@@ -334,15 +349,30 @@ def detect_subjects(
         for fbox, score in raw_faces
     ]
 
-    persons = _detect_persons_yolo_pose(bgr)
+    blob_info = _letterbox_blob(bgr)
+    persons = _detect_persons_yolo_pose(bgr, blob_info=blob_info)
+    matched_face_indices: set[int] = set()
     for person in persons:
-        px, py, pw, ph = person.box
-        for f in faces:
-            fx, fy, fw, fh = f.box
-            fcx, fcy = fx + fw / 2.0, fy + fh / 2.0
-            if (px <= fcx <= px + pw and py <= fcy <= py + ph) or _iou(person.box, f.box) > 0.05:
+        for f_idx, f in enumerate(faces):
+            if _box_matches_subject(f.box, person.box):
+                matched_face_indices.add(f_idx)
                 person.face_visibility = max(person.face_visibility, f.face_visibility)
                 person.head_box = f.box
 
-    animals = _detect_animals_yolo(bgr) if not faces else []
+    has_unmatched_faces = len(matched_face_indices) < len(faces)
+    animals = _detect_animals_yolo(bgr, blob_info=blob_info) if (not faces or has_unmatched_faces) else []
+
+    if animals and has_unmatched_faces:
+        filtered_faces: list[SubjectDetection] = []
+        for f_idx, f in enumerate(faces):
+            if f_idx in matched_face_indices:
+                filtered_faces.append(f)
+                continue
+            matched_animal = next((a for a in animals if _box_matches_subject(f.box, a.box)), None)
+            if matched_animal is not None:
+                matched_animal.head_box = f.box
+            else:
+                filtered_faces.append(f)
+        faces = filtered_faces
+
     return faces, persons, animals

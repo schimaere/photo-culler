@@ -9,7 +9,13 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter
 
-from app.analyzer import PhotoMetrics, analyze_image, group_and_suggest, split_burst_items
+from app.analyzer import (
+    PhotoMetrics,
+    analyze_image,
+    group_and_suggest,
+    merge_burst_with_previous,
+    split_burst_items,
+)
 from app.preview import _extract_iso, _format_aperture, _format_shutter_speed
 from app.xmp import read_xmp_decision, write_xmp_decision
 
@@ -316,6 +322,58 @@ class TestAnalyzerAndXmp(unittest.TestCase):
                     os.environ.pop("PHOTO_CULLER_ROOT", None)
                 else:
                     os.environ["PHOTO_CULLER_ROOT"] = orig_env
+
+    def test_merge_burst_with_previous(self) -> None:
+        metrics = [
+            PhotoMetrics(
+                path=f"img{i}.arw", filename=f"img{i}.arw", timestamp=100.0 + i * 0.3,
+                width=1600, height=1080, sharpness=s, subject_sharpness=s,
+                face_count=0, person_count=0, animal_count=0, face_sharpness=None,
+                face_visibility=0.0, face_box=None, person_box=None, animal_box=None,
+                animal_label=None, focus_source="sharpness_map", focus_x=0.5, focus_y=0.5,
+                is_night=False, misfocus=False, blurry=False, dhash=11111,
+            )
+            for i, s in enumerate([200.0, 150.0, 180.0, 220.0])
+        ]
+        grouped = group_and_suggest(metrics)
+        split_burst_items(grouped, "B001", "img2.arw")
+        self.assertEqual(grouped[2]["burst_id"], "B001-2")
+
+        _, merged_bid = merge_burst_with_previous(grouped, "img2.arw")
+        self.assertEqual(merged_bid, "B001")
+        self.assertTrue(all(it["burst_id"] == "B001" for it in grouped))
+        self.assertTrue(all(it["burst_size"] == 4 for it in grouped))
+        self.assertEqual(grouped[3]["decision"], "best")
+
+    def test_cache_survives_single_deleted_file(self) -> None:
+        import app.main as main_mod
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            orig_cache = main_mod.CACHE_BASE
+            main_mod.CACHE_BASE = tmp / ".cache"
+            try:
+                folder = tmp / "2026-01 CacheTest"
+                folder.mkdir()
+                f1, f2, f3 = folder / "a.arw", folder / "b.arw", folder / "c.arw"
+                for f in (f1, f2, f3):
+                    f.write_bytes(b"data")
+                items = [
+                    {"path": str(f1), "burst_id": "B001", "burst_size": 2, "is_burst_best": True, "decision": "best"},
+                    {"path": str(f2), "burst_id": "B001", "burst_size": 2, "is_burst_best": False, "decision": "duplicate"},
+                    {"path": str(f3), "burst_id": None, "burst_size": 1, "is_burst_best": False, "decision": "ok"},
+                ]
+                main_mod._save_state_to_cache(folder, items)
+                f2.unlink()
+
+                loaded = main_mod._load_state_from_cache(folder)
+                self.assertIsNotNone(loaded)
+                assert loaded is not None
+                self.assertEqual(len(loaded), 2)
+                self.assertIsNone(loaded[0]["burst_id"])
+                self.assertEqual(loaded[0]["burst_size"], 1)
+            finally:
+                main_mod.CACHE_BASE = orig_cache
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 Fast, offline desktop tool for importing and culling RAW and JPEG photos on Windows (optimized for Sony `.ARW`, also supports `.CR2`, `.CR3`, `.NEF`, `.DNG`, `.ORF`, `.RAF`, `.RW2`, `.JPG`, `.PNG`).
 
-> **Note:** The web interface is currently in German; the main button labels are noted below alongside their English meaning.
+> **Language:** The web interface supports **German (`DE`)** and **English (`EN`)** via the toggle button in the top-right header.
 
 ---
 
@@ -69,6 +69,8 @@ If Windows 11 Smart App Control blocks unsigned executables, running via officia
 | `2` | Yellow (Duplicate / 3★) |
 | `1` | Red (Reject / 1★) |
 | `0` | Neutral |
+| `Shift+3` | Pick current shot as Best in burst (rest Yellow) |
+| `Shift+1` | Pick current shot as Best in burst (rest Red) |
 | `Space` | Toggle 100% focus crop in main view |
 | `Q` | Toggle full 24 MP RAW zoom |
 | `Click / Drag` | Set custom focus point / pan while zoomed |
